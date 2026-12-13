@@ -10,6 +10,10 @@ sponsor can only reclaim after expiry (Stellar claimant predicates). No custodia
 contract to deploy or audit, and both the lock and the claim are verifiable by transaction
 hash. Testnet demo — no real funds.
 
+**▶ Live demo: https://apidm22.github.io/orbitloot/** (static bundle: games + live
+Horizon lookup + wallet signing; attestation needs the Node server — see below) ·
+**Repo:** https://github.com/apidm22/orbitloot
+
 ![Star Catch gameplay](docs/star-catch.gif)
 
 **Demo video:** [docs/demo.mp4](docs/demo.mp4) (90s, real captures; shot list in [docs/VIDEO.md](docs/VIDEO.md)).
@@ -49,7 +53,8 @@ npm run build:static # static-hostable bundle in dist-static/ (see docs/HOSTING.
   multi-winner locking (details + hashes below). The test USD is a throwaway testnet
   asset from a Friendbot-funded issuer — **demo only, no value, not real USDC**; it proves
   the trustline + issued-asset path a mainnet stablecoin would use unchanged.
-- Hosted demo: `npm run build:static` produces a bundle any static host can serve
+- Hosted demo: live at **https://apidm22.github.io/orbitloot/** (GitHub Pages).
+  `npm run build:static` produces that bundle, which any static host can serve
   (games + live Horizon + wallet signing; attestation needs the Node server and the
   page says so). Free hosting options + steps: [docs/HOSTING.md](docs/HOSTING.md).
 
@@ -166,7 +171,7 @@ Try the Horizon panel yourself:
   claimable throughout judging; after that it flips to sponsor-can-reclaim): balance id
   `00000000c55191fb6b6adc44a6edb38764e466c9be1839ce76a1d143d187d17aa54b3dea`,
   lock tx [`348976ab…`](https://stellar.expert/explorer/testnet/tx/348976abacb59845cb8524e5fc60a0e5a62401b83d65408af2627c89bd1e2e55).
-  Deep link: open the demo with `?balance=00000000c55191fb6b6adc44a6edb38764e466c9be1839ce76a1d143d187d17aa54b3dea`.
+  Deep link: https://apidm22.github.io/orbitloot/?balance=00000000c55191fb6b6adc44a6edb38764e466c9be1839ce76a1d143d187d17aa54b3dea
   (The earlier demo quest `00000000bfdc5e0d…`, claimable until 20 Dec 2026, is superseded.)
 - **Claimed quest:** balance id
   `00000000d026fd6014326d6372b80f087afbe6cc39ede3f727055a97c5f602acb4163f9a` (v0.2 run)
@@ -202,7 +207,8 @@ Not yet / caveats:
 
 ## Why claimable balances (judging notes)
 
-- **Working product:** clone-and-run in three commands (or click the static demo), two
+- **Working product:** clone-and-run in three commands (or click the live demo at
+  https://apidm22.github.io/orbitloot/), two
   playable quest games, live Horizon state with shareable claim links, and repeated
   lock→claim runs on testnet with tx hashes above — XLM, issued asset, and batch —
   including one from a clean clone with fresh keys.
@@ -215,7 +221,9 @@ Not yet / caveats:
   real stablecoin issuer), and ~5s settlement / sub-cent fees make the unit economics work.
 - **Code quality:** one dependency, zero build step, one pure-logic implementation shared
   by browser/server/proof-scripts/tests (no duplicated predicates), full StrKey checksum
-  validation, 23 unit tests incl. exploit regressions, CI workflow, honest limitations
+  validation, 23 unit tests incl. exploit regressions (run via `npm test`; a GitHub
+  Actions workflow file exists in the project but is not yet on GitHub — the push
+  token lacked the `workflow` scope, so CI is not claimed as live), honest limitations
   documented, no secrets in the repo (throwaway testnet keys are gitignored, mode 600).
 
 Built for Stellar Hacks: Full Orbit (DoraHacks), Dec 2026. MIT licence (see LICENSE).
