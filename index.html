@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OrbitLoot — quest rewards locked on Stellar</title>
+<style>
+:root{--bg:#0b0e1a;--card:#151b36;--line:#334;--ink:#eef;--mut:#9db4ff;--acc:#7c5cff;--ok:#2ecc71;--warn:#f39c12;--bad:#e74c3c}
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink);margin:0 auto;padding:24px;max-width:880px}
+canvas{background:#111736;border:1px solid var(--line);border-radius:12px;width:100%;touch-action:none;display:block}
+button{background:var(--acc);color:#fff;border:0;padding:10px 18px;border-radius:8px;cursor:pointer;font-size:16px}
+button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,input:focus-visible{outline:3px solid var(--mut);outline-offset:2px}button.ghost{background:#232b52}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:16px}
+a{color:var(--mut)}code{word-break:break-all}.mut{color:var(--mut)}small{color:var(--mut)}
+input,select{background:#0e1330;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px;width:100%;font-size:15px}
+label{display:block;margin:10px 0 4px;font-size:14px;color:var(--mut)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:640px){.grid{grid-template-columns:1fr}}
+.tabs{display:flex;gap:8px;margin:14px 0}.tabs button{background:#232b52}.tabs button.on{background:var(--acc)}
+.hud{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:10px 0;flex-wrap:wrap}
+#timerWrap{height:12px;background:#232b52;border-radius:6px;overflow:hidden;margin:8px 0}
+#timerBar{height:100%;width:100%;background:var(--ok);transition:width .1s linear}
+.stage{position:relative}
+.overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+ background:rgba(8,10,24,.78);border-radius:12px;text-align:center;padding:16px}
+.overlay[hidden]{display:none}.overlay h2{margin:0;font-size:34px}
+#memoryGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+#memoryGrid button{height:74px;font-size:34px;background:#232b52}
+#memoryGrid button.open{background:#2e3a75}#memoryGrid button.done{background:#14532d;cursor:default}
+.badge{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;font-weight:600}
+.b-ok{background:#14532d}.b-warn{background:#7a4a00}.b-grey{background:#333a5e}
+.quest{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px}
+pre{background:#0e1330;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;font-size:13px;white-space:pre-wrap;word-break:break-all}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+</style></head><body>
+<h1>🪐 OrbitLoot</h1>
+<p>Communities run browser-game quests; sponsors lock the prize as a <b>time-locked Stellar
+claimable balance</b> — only the winner can claim before expiry, the sponsor can only reclaim
+after. No custodian, every step verifiable by transaction hash. <b>Testnet demo — no real funds.</b></p>
+
+<div class="tabs" role="tablist">
+  <button id="tabStar" class="on">⭐ Star Catch</button>
+  <button id="tabMemory">🧠 Memory Match</button>
+  <span class="mut" id="levelLabel">Level 1 / 3</span>
+</div>
+
+<div class="hud"><span id="status">Pick a game and press Start.</span><span id="scoreLabel"></span></div>
+<div id="timerWrap"><div id="timerBar"></div></div>
+
+<div class="stage" id="starStage">
+  <canvas id="game" width="800" height="420" role="img" aria-label="Star Catch game area. Move the satellite with mouse, touch, or left and right arrow keys to catch falling stars."></canvas>
+  <div class="overlay" id="starOverlay" hidden>
+    <h2 id="starOverlayTitle"></h2><p id="starOverlayText"></p>
+    <div class="row"><button id="starNext" hidden>Next level ▶</button>
+    <button id="starRetry" class="ghost">Play again</button></div>
+  </div>
+</div>
+<div class="stage" id="memoryStage" hidden>
+  <div id="memoryGrid"></div>
+  <div class="overlay" id="memoryOverlay" hidden>
+    <h2 id="memoryOverlayTitle"></h2><p id="memoryOverlayText"></p>
+    <div class="row"><button id="memoryNext" hidden>Next level ▶</button>
+    <button id="memoryRetry" class="ghost">Play again</button></div>
+  </div>
+</div>
+<p class="row"><button id="start">Start quest</button>
+<small>Star Catch: mouse / touch / ← → keys. Memory Match: click, tap, or Tab + Enter.</small></p>
+
+<div class="card" id="rewardCard" hidden>
+  <h2>🏆 Quest complete — reward unlocked</h2>
+  <p id="winSummary"></p>
+  <p>Next: the sponsor locks the prize below. First, get a <b>server-signed win attestation</b>
+  so the win record can't be faked by editing this page:</p>
+  <p class="row"><button id="attestBtn">Get signed win attestation</button>
+  <button id="verifyBtn" class="ghost" hidden>Verify signature</button>
+  <span id="attestStatus"></span></p>
+  <pre id="attestOut" hidden></pre>
+</div>
+
+<div class="card">
+  <h2>🎁 Create a quest (sponsor)</h2>
+  <div class="grid">
+    <div><label for="prize">Prize amount (testnet)</label><input id="prize" type="number" value="5" min="0.1" step="0.1"></div>
+    <div><label for="assetSel">Prize asset</label><select id="assetSel">
+      <option value="XLM">XLM (native testnet)</option>
+      <option value="USD">Test USD — demo issued asset, no value (stablecoin-style)</option>
+    </select></div>
+    <div id="issuerWrap" hidden><label for="assetIssuer">Test USD issuer (G…)</label>
+      <input id="assetIssuer" value="GB47I4L24JTTAJUQVHRPJXM2OM5SYKPI33BMD62Y4CIYBHIJITKJWOA5" autocomplete="off">
+      <small>Demo-only testnet asset. Winner needs a trustline to claim an issued asset;
+      the proof script (<code>npm run proof:asset</code>) sets trustlines up end-to-end.
+      On mainnet this slot is where a real stablecoin (e.g. USDC) goes — same code.</small></div>
+    <div><label for="expiryMin">Winner must claim within (minutes)</label><input id="expiryMin" type="number" value="60" min="1"></div>
+    <div><label for="winnerAddr">Winner address (G…)</label><input id="winnerAddr" placeholder="G…" autocomplete="off"></div>
+    <div><label for="sponsorAddr">Sponsor address (G…)</label><input id="sponsorAddr" placeholder="G… (filled by Freighter)" autocomplete="off"></div>
+  </div>
+  <p class="row" style="margin-top:14px">
+    <button id="connectBtn" class="ghost">Connect Freighter (testnet)</button>
+    <button id="lockBtn">Lock prize on Stellar testnet</button>
+    <span id="walletStatus" class="mut"></span></p>
+  <p id="attestGate" class="mut"><small>No win attestation attached — locking proceeds as a
+  manual sponsor quest. Win a game above and get an attestation first, and the lock will
+  verify + consume it (one-time nonce, bound to this lock) before signing.</small></p>
+  <div id="lockOut"></div>
+  <details><summary>Batch: lock prizes for many winners in one transaction</summary>
+    <label for="batchList">One winner per line: <code>G-address, amount</code> (max 20, same asset + expiry as above)</label>
+    <textarea id="batchList" rows="4" style="width:100%;background:#0e1330;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px" placeholder="G…, 5&#10;G…, 2.5"></textarea>
+    <p class="row"><button id="batchBtn" class="ghost">Lock batch on Stellar testnet</button>
+    <span id="batchStatus" class="mut"></span></p>
+  </details>
+  <details><summary>No Freighter? Fallback path</summary>
+    <p>Paste the winner/sponsor addresses above to validate the quest, then run the proven
+    end-to-end flow from the repo — it funds throwaway testnet accounts via Friendbot, locks
+    the prize, and the winner claims it:</p>
+    <pre>npm install
+npm run proof</pre>
+    <p><small>Or lock manually from any Stellar testnet wallet: create a claimable balance to the
+    winner with predicate “before expiry”, plus yourself with predicate “not before expiry”.</small></p>
+  </details>
+</div>
+
+<div class="card">
+  <h2>🔎 Live quest state (Stellar testnet Horizon)</h2>
+  <label for="lookupAddr">Look up by claimant address (G…) or claimable-balance id</label>
+  <div class="row"><input id="lookupAddr" placeholder="G… or balance id" autocomplete="off" style="flex:1">
+  <button id="lookupBtn">Look up</button></div>
+  <p><small>Claimed balances disappear from Horizon — looking one up by id after a claim returns
+  “claimed / gone”, which is itself the on-chain proof the prize was paid.</small></p>
+  <p class="row"><button id="sponsorBtn" class="ghost">Quests I sponsored</button>
+  <small>Uses the sponsor address above (or connected Freighter). Share any quest with its
+  <code>?balance=&lt;id&gt;</code> claim link — opening it auto-loads the quest.</small></p>
+  <div id="lookupOut"></div>
+</div>
+
+<div class="card"><h2>How it works</h2><ol>
+<li>Player wins the quest in the browser; the server signs a win attestation.</li>
+<li>Sponsor creates a claimable balance: winner may claim before expiry;
+sponsor may reclaim only after expiry (Stellar claimant predicates).</li>
+<li>Winner claims with one transaction. Anyone verifies both tx hashes on the explorer.</li>
+</ol><p>See the README for run instructions, proof hashes, and honest limitations.</p></div>
+
+<script type="module">
+import { levelConfig, validateQuest, validateBatch, questFromBalance, sponsorQuests,
+  formatCountdown, isStellarAddress, sdkClaimants, sdkAsset, parseDeepLink } from "./quest.js";
+const $ = id => document.getElementById(id);
+const HORIZON = "https://horizon-testnet.stellar.org";
+const EXPLORER = "https://stellar.expert/explorer/testnet";
+let game = "star-catch", level = 1, lastWin = null, connectedAddr = null;
+let lockIntentId = null; // binds an attestation to this specific lock
+
+// ------------------------------------------------------------ shared HUD
+function setTimer(frac) {
+  const bar = $("timerBar");
+  bar.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+  bar.style.background = frac > .35 ? "var(--ok)" : frac > .15 ? "var(--warn)" : "var(--bad)";
+}
+function showWin(score) {
+  lastWin = { game, level, score };
+  const cfg = levelConfig(level);
+  $("winSummary").textContent = game === "star-catch"
+    ? `You caught ${score} stars on level ${level} (target ${cfg.starTarget}).`
+    : `You matched all ${score} pairs on level ${level}.`;
+  lockIntentId = "lock-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  lastAttestation = null;
+  $("attestGate").innerHTML = "<small>Win recorded. Get the attestation above, then lock — " +
+    "the lock will verify + consume it before signing.</small>";
+  $("rewardCard").hidden = false;
+  $("attestOut").hidden = true; $("verifyBtn").hidden = true; $("attestStatus").textContent = "";
+  $("rewardCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+function switchGame(g) {
+  game = g; stopStar(); stopMemory();
+  $("tabStar").classList.toggle("on", g === "star-catch");
+  $("tabMemory").classList.toggle("on", g === "memory-match");
+  $("starStage").hidden = g !== "star-catch";
+  $("memoryStage").hidden = g !== "memory-match";
+  $("status").textContent = g === "star-catch"
+    ? `Catch ${levelConfig(level).starTarget} stars in ${levelConfig(level).starTimeSec}s.`
+    : `Match ${levelConfig(level).memoryPairs} pairs in ${levelConfig(level).memoryTimeSec}s.`;
+  $("scoreLabel").textContent = ""; setTimer(1);
+}
+$("tabStar").onclick = () => switchGame("star-catch");
+$("tabMemory").onclick = () => switchGame("memory-match");
+function setLevel(n) {
+  level = Math.min(3, Math.max(1, n));
+  $("levelLabel").textContent = `Level ${level} / 3`;
+  switchGame(game);
+}
+
+// ------------------------------------------------------------ Star Catch
+const c = $("game"), x = c.getContext("2d");
+let px = 400, score = 0, timeLeft = 0, stars = [], sparks = [], playing = false, last = 0, spawn = 0;
+addEventListener("keydown", e => {
+  if (game !== "star-catch") return;
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return; // typing in the form
+  if (e.key === "ArrowLeft") { px = Math.max(24, px - 30); e.preventDefault(); }
+  if (e.key === "ArrowRight") { px = Math.min(776, px + 30); e.preventDefault(); }
+});
+c.addEventListener("pointermove", e => {
+  const r = c.getBoundingClientRect();
+  px = Math.max(24, Math.min(776, (e.clientX - r.left) * 800 / r.width));
+});
+document.addEventListener("visibilitychange", () => { last = performance.now(); });
+function drawStarIdle() {
+  x.clearRect(0, 0, 800, 420); x.fillStyle = "#eef"; x.font = "20px system-ui";
+  x.fillText("Press Start quest", 320, 210);
+}
+function startStar() {
+  const cfg = levelConfig(level);
+  score = 0; timeLeft = cfg.starTimeSec; stars = []; sparks = []; playing = true; spawn = 0;
+  $("starOverlay").hidden = true; $("rewardCard").hidden = true;
+  last = performance.now(); requestAnimationFrame(starLoop);
+}
+function stopStar() { playing = false; }
+function endStar(won) {
+  playing = false;
+  const cfg = levelConfig(level);
+  $("starOverlayTitle").textContent = won ? (level === 3 ? "👑 Orbit champion!" : "🎉 Level complete!") : "💥 Time up";
+  $("starOverlayText").textContent = won
+    ? `Caught ${score} / ${cfg.starTarget} stars with ${timeLeft.toFixed(0)}s to spare.`
+    : `Caught ${score} / ${cfg.starTarget} stars. The loot stays locked — try again.`;
+  $("starNext").hidden = !(won && level < 3);
+  $("starOverlay").hidden = false;
+  $("status").textContent = won ? "Quest complete! 🎉" : "Quest failed.";
+  if (won) showWin(score);
+}
+function starLoop(t) {
+  if (!playing) return;
+  const cfg = levelConfig(level);
+  const dt = Math.min(.05, (t - last) / 1000); last = t; timeLeft -= dt; spawn -= dt;
+  if (spawn <= 0) {
+    stars.push({ x: 30 + Math.random() * 740, y: -10, v: cfg.speedMin + Math.random() * (cfg.speedMax - cfg.speedMin) });
+    spawn = cfg.spawnMs / 1000;
+  }
+  x.clearRect(0, 0, 800, 420);
+  x.fillStyle = "#ffd75e"; x.font = "26px serif";
+  stars = stars.filter(s => {
+    s.y += s.v * dt; x.fillText("★", s.x, s.y);
+    if (s.y > 378 && Math.abs(s.x - px) < 46) {
+      score++;
+      for (let i = 0; i < 8; i++) sparks.push({ x: s.x, y: s.y, vx: (Math.random() - .5) * 220, vy: -Math.random() * 180, life: .45 });
+      return false;
+    }
+    return s.y < 430;
+  });
+  x.fillStyle = "#ffe9a3";
+  sparks = sparks.filter(p => {
+    p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 420 * dt;
+    x.fillRect(p.x, p.y, 3, 3); return p.life > 0;
+  });
+  x.font = "44px serif"; x.fillText("🛰️", px - 22, 412);
+  $("scoreLabel").textContent = `⭐ ${score} / ${cfg.starTarget}`;
+  $("status").textContent = `Level ${level} · ${Math.max(0, timeLeft).toFixed(0)}s left`;
+  setTimer(timeLeft / cfg.starTimeSec);
+  if (score >= cfg.starTarget) return endStar(true);
+  if (timeLeft <= 0) return endStar(false);
+  requestAnimationFrame(starLoop);
+}
+$("starRetry").onclick = startStar;
+$("starNext").onclick = () => { setLevel(level + 1); startStar(); };
+drawStarIdle();
+
+// ------------------------------------------------------------ Memory Match
+const FACES = ["🪐","🚀","⭐","🌙","☄️","🛰️","👽","🔭","🌌","🛸"];
+let mem = null;
+function startMemory() {
+  const cfg = levelConfig(level);
+  const deck = [...FACES.slice(0, cfg.memoryPairs), ...FACES.slice(0, cfg.memoryPairs)]
+    .sort(() => Math.random() - .5);
+  mem = { deck, open: [], done: new Set(), moves: 0, matched: 0,
+          timeLeft: cfg.memoryTimeSec, total: cfg.memoryTimeSec, playing: true, lock: false, last: performance.now() };
+  $("memoryOverlay").hidden = true; $("rewardCard").hidden = true;
+  const grid = $("memoryGrid"); grid.innerHTML = "";
+  deck.forEach((face, i) => {
+    const b = document.createElement("button");
+    b.textContent = "✦"; b.setAttribute("aria-label", `card ${i + 1}`);
+    b.onclick = () => flip(i, b);
+    grid.appendChild(b);
+  });
+  requestAnimationFrame(memoryLoop);
+}
+function stopMemory() { if (mem) mem.playing = false; }
+function flip(i, btn) {
+  if (!mem?.playing || mem.lock || mem.done.has(i) || mem.open.includes(i)) return;
+  btn.textContent = mem.deck[i]; btn.classList.add("open"); btn.setAttribute("aria-label", `card ${i + 1}: ${mem.deck[i]}`); mem.open.push(i);
+  if (mem.open.length < 2) return;
+  mem.moves++;
+  const [a, b] = mem.open, cards = $("memoryGrid").children;
+  if (mem.deck[a] === mem.deck[b]) {
+    mem.done.add(a); mem.done.add(b); mem.matched++; mem.open = [];
+    cards[a].classList.add("done"); cards[b].classList.add("done");
+    if (mem.matched === levelConfig(level).memoryPairs) endMemory(true);
+  } else {
+    mem.lock = true;
+    setTimeout(() => {
+      for (const j of [a, b]) { cards[j].textContent = "✦"; cards[j].classList.remove("open"); }
+      mem.open = []; mem.lock = false;
+    }, 650);
+  }
+}
+function endMemory(won) {
+  mem.playing = false;
+  $("memoryOverlayTitle").textContent = won ? (level === 3 ? "👑 Orbit champion!" : "🎉 Level complete!") : "💥 Time up";
+  $("memoryOverlayText").textContent = won
+    ? `All ${mem.matched} pairs matched in ${mem.moves} move${mem.moves === 1 ? '' : 's'}, ${mem.timeLeft.toFixed(0)}s to spare.`
+    : `Matched ${mem.matched} / ${levelConfig(level).memoryPairs} pairs. Try again.`;
+  $("memoryNext").hidden = !(won && level < 3);
+  $("memoryOverlay").hidden = false;
+  $("status").textContent = won ? "Quest complete! 🎉" : "Quest failed.";
+  if (won) showWin(mem.matched);
+}
+function memoryLoop(t) {
+  if (!mem?.playing) return;
+  const dt = Math.min(.05, (t - mem.last) / 1000); mem.last = t; mem.timeLeft -= dt;
+  $("scoreLabel").textContent = `🧠 ${mem.matched} / ${levelConfig(level).memoryPairs} pairs · ${mem.moves} move${mem.moves === 1 ? "" : "s"}`;
+  $("status").textContent = `Level ${level} · ${Math.max(0, mem.timeLeft).toFixed(0)}s left`;
+  setTimer(mem.timeLeft / mem.total);
+  if (mem.timeLeft <= 0) return endMemory(false);
+  requestAnimationFrame(memoryLoop);
+}
+$("memoryRetry").onclick = startMemory;
+$("memoryNext").onclick = () => { setLevel(level + 1); startMemory(); };
+$("start").onclick = () => game === "star-catch" ? startStar() : startMemory();
+
+// ------------------------------------------------------------ attestation
+let lastAttestation = null;
+$("attestBtn").onclick = async () => {
+  const winner = $("winnerAddr").value.trim();
+  if (!lastWin) return;
+  if (!isStellarAddress(winner)) {
+    $("attestStatus").textContent = "Enter the winner's G-address in the form below first.";
+    $("winnerAddr").focus(); return;
+  }
+  $("attestStatus").textContent = "Asking server to sign…";
+  try {
+    const r = await fetch("/api/attest", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...lastWin, winner, bind: lockIntentId }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    lastAttestation = data;
+    $("attestOut").hidden = false;
+    $("attestOut").textContent = `${data.payload}\nattester=${data.attester}\nsignature=${data.signature}`;
+    $("verifyBtn").hidden = false;
+    $("attestStatus").textContent = "✅ Signed by the OrbitLoot server key (valid 15 min, one-time).";
+    $("attestGate").innerHTML = "<small>🔒 Attestation attached for winner <code>" + winner +
+      "</code>, bound to this lock. Locking verifies + consumes it first; replay is rejected.</small>";
+  } catch (e) {
+    $("attestStatus").textContent = `⚠️ Attestation unavailable (${e.message}). ` +
+      `In the static-hosted demo there is no attestation server — run the repo ` +
+      `(npm run serve) for signed wins. Games + Horizon lookup still work here.`;
+  }
+};
+$("verifyBtn").onclick = async () => {
+  if (!lastAttestation) return;
+  const r = await fetch("/api/verify", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(lastAttestation) });
+  const { valid, reason } = await r.json();
+  $("attestStatus").textContent = valid
+    ? "✅ Signature verified (check only — nonce not consumed until lock)."
+    : `❌ Attestation INVALID${reason ? ": " + reason : ""}.`;
+};
+
+// ------------------------------------------------------------ Freighter
+// Minimal client for Freighter's external message protocol (the same one
+// @stellar/freighter-api wraps). Guarded with timeouts: if the extension
+// isn't there, every caller falls back to paste-address + proof script.
+function freighterRequest(type, params = {}, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const messageId = Date.now() + Math.random();
+    const timer = setTimeout(() => { cleanup(); reject(new Error("Freighter did not respond")); }, timeoutMs);
+    function cleanup() { clearTimeout(timer); removeEventListener("message", onMsg); }
+    function onMsg(e) {
+      const d = e.data;
+      if (!d || d.source !== "FREIGHTER_EXTERNAL_MSG_RESPONSE") return;
+      if (d.messageId !== messageId && d.messagedId !== messageId) return;
+      cleanup();
+      if (d.error) reject(new Error(d.error.message || JSON.stringify(d.error)));
+      else resolve(d);
+    }
+    addEventListener("message", onMsg);
+    postMessage({ source: "FREIGHTER_EXTERNAL_MSG_REQUEST", messageId, type, ...params }, "*");
+  });
+}
+let sdkPromise = null;
+function loadSdk() {
+  sdkPromise ??= new Promise((resolve, reject) => {
+    if (window.StellarSdk) return resolve(window.StellarSdk);
+    const s = document.createElement("script");
+    s.src = "./vendor/stellar-sdk.min.js";
+    s.onload = () => window.StellarSdk ? resolve(window.StellarSdk) : reject(new Error("SDK failed to load"));
+    s.onerror = () => reject(new Error("SDK not available — run npm install, restart the server, then reload"));
+    document.head.appendChild(s);
+  });
+  return sdkPromise;
+}
+async function submitSignedTx(signedXdr) {
+  const r = await fetch(`${HORIZON}/transactions`, { method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ tx: signedXdr }) });
+  const data = await r.json();
+  if (!r.ok || !data.successful) throw new Error(`Horizon rejected tx (HTTP ${r.status})`);
+  return data.hash;
+}
+$("connectBtn").onclick = async () => {
+  $("walletStatus").textContent = "Connecting…";
+  try {
+    const d = await freighterRequest("REQUEST_ACCESS", {}, 8000);
+    connectedAddr = d.publicKey;
+    if (!isStellarAddress(connectedAddr)) throw new Error("Freighter returned no address");
+    $("sponsorAddr").value = connectedAddr;
+    $("walletStatus").innerHTML =
+      `Connected <a href="${EXPLORER}/account/${connectedAddr}" target="_blank" rel="noopener">${connectedAddr.slice(0, 6)}…${connectedAddr.slice(-4)}</a> — make sure Freighter is set to <b>Testnet</b>.`;
+  } catch (e) {
+    $("walletStatus").textContent = `Freighter not available (${e.message}). Use the fallback path below.`;
+  }
+};
+
+// ------------------------------------------------------------ asset + batch
+$("assetSel").onchange = () => { $("issuerWrap").hidden = $("assetSel").value !== "USD"; };
+function selectedAsset() {
+  return $("assetSel").value === "USD" ? `USD:${$("assetIssuer").value.trim()}` : "XLM";
+}
+async function consumeAttestationIfAttached(winner) {
+  if (!lastAttestation) return; // manual sponsor quest — nothing attached
+  const r = await fetch("/api/verify", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...lastAttestation, consume: true,
+      expectedWinner: winner, expectedBind: lockIntentId }) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.valid) {
+    throw new Error(`attestation check failed${data.reason ? ": " + data.reason : ""} — ` +
+      `lock blocked. Re-request the attestation (it expires in 15 min and is one-time).`);
+  }
+  lastAttestation = null; // burned server-side; never reuse client-side either
+}
+$("batchBtn").onclick = async () => {
+  const status = $("batchStatus"), nowUnix = Math.floor(Date.now() / 1000);
+  let batch;
+  try {
+    const prizes = $("batchList").value.split("\n").map(l => l.trim()).filter(Boolean).map(line => {
+      const [winner, amount] = line.split(",").map(x => x.trim());
+      return { winner, amount };
+    });
+    batch = validateBatch({ prizes, asset: selectedAsset(),
+      sponsor: $("sponsorAddr").value.trim(),
+      expiresAtUnix: nowUnix + Math.max(1, Number($("expiryMin").value) || 60) * 60, nowUnix });
+  } catch (e) { status.textContent = `⚠️ ${e.message}`; return; }
+  const summary = `Batch-lock ${batch.quests.length} prizes totalling ${batch.total} ${batch.asset.label} ` +
+    `in ONE transaction, claimable until ${new Date(batch.expiresAtUnix * 1000).toLocaleString()}.`;
+  if (!connectedAddr || connectedAddr !== batch.sponsor) {
+    status.textContent = `${summary} Connect Freighter as sponsor to sign, or run npm run proof:batch.`;
+    return;
+  }
+  status.textContent = `${summary} Building transaction…`;
+  try {
+    const Sdk = await loadSdk();
+    const server = new Sdk.Horizon.Server(HORIZON);
+    const account = await server.loadAccount(batch.sponsor);
+    let builder = new Sdk.TransactionBuilder(account,
+      { fee: String(1000 * batch.quests.length), networkPassphrase: Sdk.Networks.TESTNET });
+    for (const q of batch.quests) {
+      builder = builder.addOperation(Sdk.Operation.createClaimableBalance({
+        asset: sdkAsset(Sdk.Asset, q.asset), amount: q.amount,
+        claimants: sdkClaimants(Sdk.Claimant, q) }));
+    }
+    const tx = builder.setTimeout(180).build();
+    const signed = await freighterRequest("SUBMIT_TRANSACTION", {
+      transactionXdr: tx.toXDR(), networkPassphrase: Sdk.Networks.TESTNET, accountToSign: batch.sponsor }, 180000);
+    const hash = await submitSignedTx(signed.signedTransaction);
+    status.innerHTML = `✅ Batch locked! Tx <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener"><code>${hash}</code></a>`;
+    $("lookupAddr").value = batch.sponsor; lookupSponsored();
+  } catch (e) { status.textContent = `⚠️ ${e.message}`; }
+};
+
+// ------------------------------------------------------------ lock prize
+$("lockBtn").onclick = async () => {
+  const out = $("lockOut");
+  const nowUnix = Math.floor(Date.now() / 1000);
+  let quest;
+  try {
+    quest = validateQuest({
+      amount: $("prize").value, asset: selectedAsset(), winner: $("winnerAddr").value.trim(),
+      sponsor: $("sponsorAddr").value.trim(),
+      expiresAtUnix: nowUnix + Math.max(1, Number($("expiryMin").value) || 60) * 60, nowUnix,
+    });
+  } catch (e) { out.innerHTML = `<p>⚠️ ${e.message}</p>`; return; }
+  const summary = `Lock <b>${quest.amount} ${quest.asset.label}</b> (testnet) for winner <code>${quest.winner}</code>, ` +
+    `claimable until ${new Date(quest.expiresAtUnix * 1000).toLocaleString()}; sponsor reclaims only after.`;
+  if (!connectedAddr || connectedAddr !== quest.sponsor) {
+    out.innerHTML = `<p>${summary}</p><p>Connect Freighter as the sponsor to sign this in-browser, ` +
+      `or use the fallback path below (<code>npm run proof</code> runs the same flow end-to-end).</p>`;
+    return;
+  }
+  out.innerHTML = `<p>${summary}</p><p>Verifying attestation (if attached) + building transaction…</p>`;
+  try {
+    await consumeAttestationIfAttached(quest.winner);
+    const Sdk = await loadSdk();
+    const server = new Sdk.Horizon.Server(HORIZON);
+    const account = await server.loadAccount(quest.sponsor);
+    const tx = new Sdk.TransactionBuilder(account, { fee: "1000", networkPassphrase: Sdk.Networks.TESTNET })
+      .addOperation(Sdk.Operation.createClaimableBalance({
+        asset: sdkAsset(Sdk.Asset, quest.asset), amount: quest.amount,
+        claimants: sdkClaimants(Sdk.Claimant, quest),
+      })).setTimeout(180).build();
+    const signed = await freighterRequest("SUBMIT_TRANSACTION", {
+      transactionXdr: tx.toXDR(), networkPassphrase: Sdk.Networks.TESTNET, accountToSign: quest.sponsor,
+    }, 180000);
+    const hash = await submitSignedTx(signed.signedTransaction);
+    out.innerHTML = `<p>✅ Prize locked! Tx <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener"><code>${hash}</code></a></p>`;
+    $("lookupAddr").value = quest.winner; lookup();
+  } catch (e) { out.innerHTML = `<p>${summary}</p><p>⚠️ ${e.message}</p>`; }
+};
+
+// ------------------------------------------------------------ Horizon lookup
+const BADGES = {
+  "claimable-by-winner": ["b-ok", "🟢 Claimable by winner"],
+  "reclaimable-by-sponsor": ["b-warn", "🟠 Expired — sponsor can reclaim"],
+  "claimable": ["b-ok", "🟢 Claimable"],
+  "unknown": ["b-grey", "⚪ Unknown predicate"],
+};
+const esc = s => String(s ?? "—").replace(/[&<>"']/g, ch =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+function questCard(q) {
+  const [cls, label] = BADGES[q.state] || BADGES.unknown;
+  const canClaim = connectedAddr &&
+    ((q.state === "claimable-by-winner" && connectedAddr === q.winner) ||
+     (q.state === "reclaimable-by-sponsor" && connectedAddr === q.sponsor));
+  return `<div class="quest">
+    <span class="badge ${cls}">${label}</span>
+    <b>${esc(q.amount)} ${esc(q.asset)}</b>
+    ${q.expiresAtUnix ? `<span class="mut">· expiry ${new Date(q.expiresAtUnix * 1000).toLocaleString()} (${formatCountdown(q.secondsLeft)}${q.secondsLeft >= 0 ? " left" : ""})</span>` : ""}
+    <br><small>Winner <a href="${EXPLORER}/account/${q.winner}" target="_blank" rel="noopener"><code>${esc(q.winner)}</code></a><br>
+    Sponsor <a href="${EXPLORER}/account/${q.sponsor}" target="_blank" rel="noopener"><code>${esc(q.sponsor)}</code></a><br>
+    Balance <a href="${EXPLORER}/claimable-balance/${q.id}" target="_blank" rel="noopener"><code>${esc(q.id)}</code></a></small>
+    <br><small>Share claim link: <a href="?balance=${esc(q.id)}"><code>?balance=${esc(q.id.slice(0, 16))}…</code></a></small>
+    ${canClaim ? `<p><button data-claim="${esc(q.id)}">Claim with Freighter</button> <span data-claim-status></span></p>` : ""}
+  </div>`;
+}
+async function lookup() {
+  const input = $("lookupAddr").value.trim();
+  const out = $("lookupOut");
+  if (!input) return;
+  out.innerHTML = "<p class='mut'>Querying Horizon testnet…</p>";
+  const nowUnix = Math.floor(Date.now() / 1000);
+  try {
+    if (/^[0-9a-f]{72}$/i.test(input)) {
+      const r = await fetch(`${HORIZON}/claimable_balances/${input.toLowerCase()}`);
+      if (r.status === 404) {
+        out.innerHTML = `<p><span class="badge b-grey">⚪ Claimed / gone</span> This balance no longer exists on-chain — ` +
+          `it was claimed (prize paid or sponsor reclaimed) or never existed.</p>`;
+        return;
+      }
+      if (!r.ok) throw new Error(`Horizon HTTP ${r.status}`);
+      out.innerHTML = questCard(questFromBalance(await r.json(), nowUnix));
+    } else if (isStellarAddress(input)) {
+      const r = await fetch(`${HORIZON}/claimable_balances?claimant=${input}&limit=20&order=desc`);
+      if (!r.ok) throw new Error(`Horizon HTTP ${r.status}`);
+      const records = (await r.json())._embedded.records;
+      out.innerHTML = records.length
+        ? records.map(rec => questCard(questFromBalance(rec, nowUnix))).join("")
+        : "<p>No claimable balances for this address — nothing locked, or everything already claimed.</p>";
+    } else {
+      out.innerHTML = "<p>⚠️ Enter a G-address or a 72-character claimable-balance id.</p>";
+      return;
+    }
+    out.querySelectorAll("[data-claim]").forEach(btn => btn.onclick = () => claimBalance(btn));
+  } catch (e) { out.innerHTML = `<p>⚠️ ${e.message}</p>`; }
+}
+$("lookupBtn").onclick = lookup;
+$("lookupAddr").addEventListener("keydown", e => { if (e.key === "Enter") lookup(); });
+
+async function lookupSponsored() {
+  const sponsor = (connectedAddr || $("sponsorAddr").value.trim());
+  const out = $("lookupOut");
+  if (!isStellarAddress(sponsor)) {
+    out.innerHTML = "<p>⚠️ Enter a valid sponsor G-address above (checksum-checked) or connect Freighter first.</p>";
+    return;
+  }
+  out.innerHTML = "<p class='mut'>Querying Horizon for sponsored quests…</p>";
+  try {
+    const r = await fetch(`${HORIZON}/claimable_balances?claimant=${sponsor}&limit=50&order=desc`);
+    if (!r.ok) throw new Error(`Horizon HTTP ${r.status}`);
+    const quests = sponsorQuests((await r.json())._embedded.records, sponsor,
+      Math.floor(Date.now() / 1000));
+    out.innerHTML = `<p><b>${quests.length} quest(s) sponsored by</b> <code>${esc(sponsor)}</code></p>` +
+      (quests.length ? quests.map(questCard).join("")
+        : "<p>None live — nothing locked yet, or all claimed/reclaimed.</p>");
+    out.querySelectorAll("[data-claim]").forEach(btn => btn.onclick = () => claimBalance(btn));
+  } catch (e) { out.innerHTML = `<p>⚠️ ${e.message}</p>`; }
+}
+$("sponsorBtn").onclick = lookupSponsored;
+
+async function claimBalance(btn) {
+  const status = btn.parentElement.querySelector("[data-claim-status]");
+  btn.disabled = true; status.textContent = "Building transaction…";
+  try {
+    const Sdk = await loadSdk();
+    const server = new Sdk.Horizon.Server(HORIZON);
+    const account = await server.loadAccount(connectedAddr);
+    const tx = new Sdk.TransactionBuilder(account, { fee: "1000", networkPassphrase: Sdk.Networks.TESTNET })
+      .addOperation(Sdk.Operation.claimClaimableBalance({ balanceId: btn.dataset.claim }))
+      .setTimeout(180).build();
+    const signed = await freighterRequest("SUBMIT_TRANSACTION", {
+      transactionXdr: tx.toXDR(), networkPassphrase: Sdk.Networks.TESTNET, accountToSign: connectedAddr,
+    }, 180000);
+    const hash = await submitSignedTx(signed.signedTransaction);
+    status.innerHTML = `✅ Claimed! Tx <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener"><code>${hash}</code></a>`;
+    setTimeout(lookup, 1500);
+  } catch (e) { status.textContent = `⚠️ ${e.message}`; btn.disabled = false; }
+}
+
+switchGame("star-catch");
+// Shareable links: ?balance=<id> loads that quest, ?sponsor=<G…> the sponsor list.
+const deep = parseDeepLink(location.search);
+if (deep.balanceId) { $("lookupAddr").value = deep.balanceId; lookup(); }
+else if (deep.sponsor) { $("sponsorAddr").value = deep.sponsor; lookupSponsored(); }
+</script></body></html>
