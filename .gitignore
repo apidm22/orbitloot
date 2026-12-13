@@ -1,0 +1,9 @@
+node_modules/
+.wallet/
+.env
+*.log
+.DS_Store
+dist-static/
+PLAN.md
+MOCK-JUDGE.md
+BUIDL-DRAFT.md

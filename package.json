@@ -1,0 +1,23 @@
+{
+  "name": "orbitloot",
+  "version": "0.4.0",
+  "private": true,
+  "license": "MIT",
+  "description": "OrbitLoot \u2014 browser quest game with time-locked Stellar claimable-balance rewards",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "proof": "node scripts/proof-testnet.mjs",
+    "serve": "node scripts/serve.mjs",
+    "test": "node --test test/quest.test.js test/attest.test.js",
+    "proof:asset": "node scripts/proof-extended.mjs asset",
+    "proof:batch": "node scripts/proof-extended.mjs batch",
+    "proof:demo": "node scripts/proof-extended.mjs demo",
+    "build:static": "node scripts/build-static.mjs"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^17.5.0"
+  }
+}
