@@ -33,7 +33,7 @@ Requires Node ≥ 20. No environment variables or secrets are needed.
 
 ```bash
 npm install
-npm test            # 59 unit tests: validation, predicates, Horizon parsing, attestation, Quest Explorer/Board, agent API/bots/widget, MCP
+npm test            # 61 unit tests: validation, predicates, Horizon parsing, attestation, Quest Explorer/Board, agent API/bots/widget, MCP, MPP-example pins
 npm run bot:selftest # Telegram + Discord adapters, token-free selftest (stub API)
 npm run serve       # game + API at http://localhost:4173
 npm run mcp         # MCP server on stdio for AI agents (see mcp/README.md)
@@ -204,6 +204,33 @@ attester key pinned (`expectedAttester` or `ORBITLOOT_ATTESTER`), and the
 one-time nonce is still consumed via the issuing server's
 `POST /api/verify` with `consume:true` before any lock.
 
+## Agent payments (MPP example) (v0.8)
+
+Agents can also **pay** for OrbitLoot services, not just call them:
+[`examples/agent-mpp/`](examples/agent-mpp/README.md) is an isolated example
+where an agent pays an **MPP (Machine Payments Protocol) charge** of
+0.01 testnet XLM — native-XLM SAC transfer, pull mode, no external
+facilitator — to `POST /api/agent/quest-prepare`, and receives a prepared
+unsigned quest-lock XDR in return. The fee is a **platform fee for the
+prepare service; it does not fund the prize** (the sponsor still signs the
+lock from their own wallet). Validation runs before charging, so a malformed
+quest costs the agent nothing.
+
+Verified end-to-end on testnet 14 Dec 2026: fee tx
+[`f36e0502…d4cd0`](https://stellar.expert/explorer/testnet/tx/f36e0502c3756a12b682cfcca85c2bf1d92cb7a0995bf9a5209a7f42318d4cd0)
+(agent `GAMDEWCX…DFU7A` → platform `GCIO4E2T…SNWASU`, SAC
+`invoke_host_function`, successful, +0.01 XLM to the platform per run).
+Run it: `cd examples/agent-mpp && npm install && npm run demo`
+(Friendbot throwaway keys; `npm run selftest` is the offline check).
+
+Honest limits: it is an **isolated example**, not a hosted service — no
+public endpoint, users, or revenue. It is isolated because
+`@stellar/mpp@0.7.1` peers `@stellar/stellar-sdk ^15.1` while the main app
+runs SDK `^17.5`; the main app was not downgraded (a test guards the pins),
+and the example carries its own ~80-package install. Testnet-only by
+construction; a mainnet stablecoin fee is a currency-config change that is
+not implemented or claimed. x402 is not implemented.
+
 ## Escrow semantics (claimant predicates)
 
 One `createClaimableBalance` operation creates the whole escrow — two claimants on the
@@ -250,7 +277,9 @@ scripts/serve.mjs     static server + agent API (GET /api, /api/health, /api/que
 scripts/proof-testnet.mjs   end-to-end proof: Friendbot -> lock -> claim on testnet
 scripts/proof-extended.mjs  issued-asset + batch + fresh-demo-quest proofs
 scripts/build-static.mjs    static-hostable bundle (dist-static/)
-test/                 59 tests (node:test, no framework dependency)
+examples/agent-mpp/   isolated MPP charge example (own package.json, SDK 15.1 pin;
+                      agent pays 0.01 testnet XLM fee -> unsigned quest XDR)
+test/                 61 tests (node:test, no framework dependency)
 docs/                 real screenshots/GIF, HOSTING.md, demo video
 ```
 
@@ -335,6 +364,10 @@ smoke (`/api/health` v0.7.0, `/api/quests` 9 open / 55 XLM), a static-bundle
 build + serve smoke, and the Quest Board rendered headless from the static
 bundle against live Horizon (9 quest cards, stats 1 sponsor / 9 open /
 55 XLM / 9 claimable; no horizontal overflow in the CDP scrollWidth check).
+14 Dec v0.8: `npm test` 61/61; the isolated MPP example paid a real
+0.01 testnet XLM charge end-to-end (402 -> SAC transfer -> receipt ->
+unsigned quest XDR; tx `f36e0502…d4cd0` above) with its offline selftest
+green, main app still on SDK 17.5.
 
 Not yet / caveats:
 
@@ -365,6 +398,9 @@ Not yet / caveats:
   and today the registry contains only the demo sponsor. MCP attestation
   verification does not consume the one-time nonce (the issuing server's
   `/api/verify` consume step still gates the lock).
+- The MPP payment example is isolated and local (own SDK 15.1 pin, in-memory
+  replay store, no hosted endpoint); its fee gates quest *preparation* only
+  and does not fund prizes. See `examples/agent-mpp/README.md`.
 - Testnet only in this demo; mainnet is not enabled here.
 
 ## Why claimable balances (judging notes)
@@ -378,20 +414,23 @@ Not yet / caveats:
 - **Innovation:** escrow semantics (winner-before-expiry / sponsor-after-expiry) with no
   smart contract, no custodian, and no audit surface — a Stellar-native primitive most
   entries won't use, applied to a use case (small quest prizes) it fits exactly; plus an
-  agent-native surface (v0.6–0.7): bots/AI agents prepare unsigned lock XDR over a JSON
+  agent-native surface (v0.6–0.8): bots/AI agents prepare unsigned lock XDR over a JSON
   API or a zero-dependency MCP server (`npm run mcp`, six tools) and sponsors sign, so
-  automation never needs custody of sponsor keys.
+  automation never needs custody of sponsor keys; and an agent can pay for that
+  preparation with a real MPP charge settling on testnet (isolated example, tx above) —
+  the 2026 agentic-payments rail, composed with the escrow primitive instead of bolted on.
 - **Market fit:** named users with a real trust/manual-payment pain (community, game, and
   event organisers paying many small prizes); batch locking pays many winners in one
   transaction, the issued-asset path is proven with trustlines (mainnet = point it at a
   real stablecoin issuer), ~5s settlement / sub-cent fees make the unit economics work,
   and the product meets organisers where they already are — Telegram/Discord bots, an
   embeddable quest widget for community sites (operator token required to go live), an
-  MCP server for agent-run communities, and a public Quest Board/Explorer anyone can
+  MCP server for agent-run communities, a per-call MPP platform fee as the first stated
+  revenue model (proven on testnet, no users/revenue yet), and a public Quest Board/Explorer anyone can
   browse without an account (curated registry, disclosed — Horizon has no global list).
 - **Code quality:** one dependency, zero build step, one pure-logic implementation shared
   by browser/server/proof-scripts/tests (no duplicated predicates), full StrKey checksum
-  validation, 59 unit tests incl. exploit regressions, Quest Explorer/Board edge cases and agent-API/bot/widget/MCP logic
+  validation, 61 unit tests incl. exploit regressions, Quest Explorer/Board edge cases and agent-API/bot/widget/MCP/MPP-pin logic
   (run via `npm test`; a GitHub
   Actions workflow file exists in the project but is not yet on GitHub — the push
   token lacked the `workflow` scope, so CI is not claimed as live), honest limitations

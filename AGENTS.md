@@ -1,11 +1,12 @@
 # OrbitLoot — run instructions for agents/judges
 
-Node ≥ 20, zero build step, Stellar **testnet only** (no real funds). v0.7.0.
+Node ≥ 20, zero build step, Stellar **testnet only** (no real funds). v0.8.0.
 
 ```bash
 npm install
-npm test             # 59 unit tests (quest logic, Horizon parsing, attestation,
-                     #   Quest Explorer/Board, agent API prepare, bots, widget, MCP)
+npm test             # 61 unit tests (quest logic, Horizon parsing, attestation,
+                     #   Quest Explorer/Board, agent API prepare, bots, widget, MCP,
+                     #   MPP-example pin guard)
 npm run serve        # demo + agent API at http://localhost:4173 (GET /api lists endpoints)
 npm run mcp          # MCP server on stdio (mcp/README.md has client config)
 npm run bot:selftest # Telegram + Discord adapters, token-free (stub API)
@@ -13,6 +14,8 @@ npm run proof        # end-to-end testnet: Friendbot fund -> lock prize -> winne
 npm run proof:asset  # issued-asset (test USD) lock -> claim with trustlines
 npm run proof:batch  # batch multi-winner lock in one transaction
 npm run build:static # static bundle in dist-static/ (docs/HOSTING.md)
+# MPP example (isolated): cd examples/agent-mpp && npm install && npm run demo
+#   (npm run selftest = offline check; own SDK 15.1 pin, see below)
 ```
 
 Notes:
@@ -64,5 +67,15 @@ Notes:
   consumes the nonce — the issuing server's /api/verify consume step gates
   locks. Keep that wording exact. MCP tests use a stub Horizon (offline,
   deterministic); live demo-sponsor smoke is manual, recorded in README.
+- MPP example (v0.8.0): `examples/agent-mpp/` is an ISOLATED package —
+  `@stellar/mpp@0.7.1` peers `@stellar/stellar-sdk ^15.1`, main app stays on
+  SDK ^17.5, NEVER downgrade main app for it (test/mpp-pin.test.js guards).
+  Agent pays 0.01 testnet XLM MPP charge (native SAC, pull mode, no
+  facilitator) to POST /api/agent/quest-prepare, gets unsigned quest XDR;
+  fee is platform fee, NOT prize funding. Verified tx f36e0502…d4cd0
+  (14 Dec). Its .wallet/ + node_modules gitignored; keys mode 600, never
+  printed. SDK15 axios RPC breaks behind some proxies — lib.mjs routes it
+  through fetch only when proxy env present. Keep wording: example, not
+  hosted service; testnet-only; x402 not implemented.
 - PLAN.md, MOCK-JUDGE.md, BUIDL-DRAFT.md, RESEARCH* are internal — exclude from
   the public repo.

@@ -1,0 +1,24 @@
+{
+  "name": "orbitloot-agent-mpp-example",
+  "version": "0.8.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Isolated MPP charge example for OrbitLoot \u2014 agent pays 0.01 testnet XLM platform fee, receives prepared unsigned quest XDR. Pins stellar-sdk 15.1.x (peer of @stellar/mpp 0.7.1); main app stays on SDK 17.5.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "demo": "node demo.mjs",
+    "server": "node server.mjs",
+    "client": "node client.mjs",
+    "selftest": "node selftest.mjs"
+  },
+  "dependencies": {
+    "@stellar/mpp": "0.7.1",
+    "@stellar/stellar-sdk": "^15.1.0",
+    "axios": "^1.15.0",
+    "mppx": "0.6.29",
+    "viem": "2.51.0"
+  }
+}

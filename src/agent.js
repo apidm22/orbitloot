@@ -9,7 +9,7 @@ import {
   shortenBalanceId, expiryLabel, explorerStatusLabel,
 } from "./quest.js";
 
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 export const NETWORK = "testnet";
 export const HORIZON_TESTNET = "https://horizon-testnet.stellar.org";
 export const DEFAULT_APP_BASE = "https://apidm22.github.io/orbitloot/";
