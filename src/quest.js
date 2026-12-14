@@ -259,6 +259,167 @@ export function formatCountdown(seconds) {
   return seconds < 0 ? `${body} ago` : body;
 }
 
+// ------------------------------------------------------- Quest Explorer
+// Public, read-only browsing of a sponsor's open quests, straight from
+// Horizon claimable_balances (sponsor filter). No database, no mock data:
+// every row is a live on-chain balance. Claimed balances no longer exist
+// on Horizon, so they simply stop appearing here (looking one up by id
+// returns 404 = "claimed / gone").
+
+/** Live demo quest (locked 13 Dec 2026, winner-claimable until 15 Jan
+ *  2027). The Explorer's one-click demo resolves this balance's sponsor
+ *  via Horizon, then lists that sponsor's quests — nothing hard-coded
+ *  beyond the public balance id itself. */
+export const DEMO_BALANCE_ID =
+  "00000000c55191fb6b6adc44a6edb38764e466c9be1839ce76a1d143d187d17aa54b3dea";
+
+export const EXPLORER_PAGE_SIZE = 50;
+export const EXPLORER_MAX_PAGES = 10; // hard cap: 500 quests per browse
+
+/** Horizon URL for a sponsor's claimable balances.
+ *  Verified live on testnet Horizon: `sponsor=` filters by the account
+ *  that created (sponsors) the balance, `limit`/`order`/`cursor` page
+ *  through results, and `_links.next.href` carries the next cursor. */
+export function horizonSponsorUrl(horizonBase, sponsor, { limit = EXPLORER_PAGE_SIZE, cursor } = {}) {
+  if (!isStellarAddress(sponsor)) throw new Error("sponsor is not a valid Stellar G-address (checksum)");
+  const base = String(horizonBase).replace(/\/+$/, "");
+  const params = new URLSearchParams({ sponsor, limit: String(limit), order: "desc" });
+  if (cursor) params.set("cursor", cursor);
+  return `${base}/claimable_balances?${params}`;
+}
+
+/** Next page URL from a Horizon page, or null when done. Horizon always
+ *  emits a `next` link, so a short/empty page is the real end signal.
+ *  The href must stay on the same Horizon origin + endpoint — never
+ *  follow a link Horizon didn't mint for this query. */
+export function nextExplorerUrl(page, horizonBase, pageSize = EXPLORER_PAGE_SIZE) {
+  const records = page?._embedded?.records;
+  if (!Array.isArray(records) || records.length < pageSize) return null;
+  const href = page?._links?.next?.href;
+  const base = String(horizonBase).replace(/\/+$/, "");
+  if (typeof href !== "string" || !href.startsWith(`${base}/claimable_balances?`)) return null;
+  return href;
+}
+
+/** "GCVVPDB7…IN7PR" — display form; full value stays in links/titles. */
+export function shortenAddress(addr) {
+  if (typeof addr !== "string" || addr.length <= 12) return addr ?? "—";
+  return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
+}
+export function shortenBalanceId(id) {
+  if (typeof id !== "string" || id.length <= 18) return id ?? "—";
+  return `${id.slice(0, 10)}…${id.slice(-6)}`;
+}
+
+/** Human expiry: "expires in 12d 4h" / "expired 2d 0h ago" / "no expiry". */
+export function expiryLabel(secondsLeft) {
+  if (secondsLeft === null || secondsLeft === undefined || !Number.isFinite(secondsLeft)) {
+    return "no expiry";
+  }
+  return secondsLeft >= 0
+    ? `expires in ${formatCountdown(secondsLeft)}`
+    : `expired ${formatCountdown(secondsLeft)}`;
+}
+
+const EXPLORER_STATUS = {
+  "claimable-by-winner": "🟢 Claimable by winner",
+  "claimable": "🟢 Claimable",
+  "reclaimable-by-sponsor": "🟠 Expired — sponsor can reclaim",
+  "claimed": "⚪ Claimed / gone",
+  "unknown": "⚪ Unknown predicate",
+};
+export function explorerStatusLabel(state) {
+  return EXPLORER_STATUS[state] ?? EXPLORER_STATUS.unknown;
+}
+
+/** Split a Horizon asset string: "native" -> XLM; "USD:G…" -> issued. */
+export function explorerAsset(asset) {
+  if (!asset || asset === "native" || asset === "XLM") {
+    return { code: "XLM", issuer: null, label: "XLM" };
+  }
+  const [code, issuer] = String(asset).split(":");
+  return { code, issuer: issuer || null,
+    label: issuer ? `${code}:${shortenAddress(issuer)}` : code };
+}
+
+/**
+ * Horizon records -> Explorer rows, soonest expiry first (no-expiry
+ * quests last). Reuses questFromBalance, so status semantics are the
+ * exact same predicate logic as the lookup panel — no second copy.
+ */
+export function explorerRows(records, nowUnix) {
+  return (records || [])
+    .map((r) => {
+      const q = questFromBalance(r, nowUnix);
+      const asset = explorerAsset(r.asset);
+      return {
+        ...q,
+        assetCode: asset.code,
+        assetIssuer: asset.issuer,
+        assetLabel: asset.label,
+        statusLabel: explorerStatusLabel(q.state),
+        expiryLabel: expiryLabel(q.secondsLeft),
+        winnerShort: q.winner ? shortenAddress(q.winner) : "—",
+        sponsorShort: q.sponsor ? shortenAddress(q.sponsor) : "—",
+        idShort: shortenBalanceId(q.id),
+      };
+    })
+    .sort((a, b) =>
+      (a.expiresAtUnix ?? Infinity) - (b.expiresAtUnix ?? Infinity) ||
+      String(a.id).localeCompare(String(b.id)));
+}
+
+/** Filter: "all" | "claimable" (winner can claim now, incl.
+ *  unconditional) | "expired" (sponsor can reclaim). Unknown filters
+ *  behave as "all" rather than hiding quests. */
+export function filterExplorerRows(rows, filter) {
+  const list = rows || [];
+  if (filter === "claimable") {
+    return list.filter((r) => r.state === "claimable-by-winner" || r.state === "claimable");
+  }
+  if (filter === "expired") return list.filter((r) => r.state === "reclaimable-by-sponsor");
+  return [...list];
+}
+
+// Exact decimal sums in stroops (7dp) — floats would drift on totals.
+function amountToStroops(amount) {
+  const [whole, frac = ""] = String(amount).split(".");
+  const sign = whole.startsWith("-") ? -1n : 1n;
+  const digits = whole.replace("-", "") || "0";
+  return sign * (BigInt(digits) * 10_000_000n + BigInt((frac + "0000000").slice(0, 7)));
+}
+function stroopsToAmount(stroops) {
+  const sign = stroops < 0n ? "-" : "";
+  const abs = stroops < 0n ? -stroops : stroops;
+  const whole = abs / 10_000_000n;
+  const frac = String(abs % 10_000_000n).padStart(7, "0").replace(/0+$/, "");
+  return frac ? `${sign}${whole}.${frac}` : `${sign}${whole}`;
+}
+
+/** Stats strip: open count, claimable/expired split, expiring within
+ *  7 days (still claimable, expiry in (now, now+7d]), and total locked
+ *  grouped by asset (XLM first, then issued assets by code). */
+export function explorerStats(rows, nowUnix) {
+  const list = rows || [];
+  const byAsset = new Map();
+  let claimableNow = 0, expired = 0, expiringWithin7d = 0;
+  for (const r of list) {
+    if (r.state === "claimable-by-winner" || r.state === "claimable") claimableNow++;
+    if (r.state === "reclaimable-by-sponsor") expired++;
+    if (r.expiresAtUnix !== null && r.expiresAtUnix > nowUnix &&
+        r.expiresAtUnix <= nowUnix + 7 * 86400) expiringWithin7d++;
+    const key = r.asset; // "XLM" or "CODE:ISSUER" — issuer-distinct assets never merge
+    const entry = byAsset.get(key) || { asset: key, label: r.assetLabel ?? key, stroops: 0n };
+    entry.stroops += amountToStroops(r.amount);
+    byAsset.set(key, entry);
+  }
+  const totalLocked = [...byAsset.values()]
+    .map(({ asset, label, stroops }) => ({ asset, label, amount: stroopsToAmount(stroops) }))
+    .sort((a, b) => (a.asset === "XLM" ? -1 : b.asset === "XLM" ? 1
+      : a.label.localeCompare(b.label)));
+  return { open: list.length, claimableNow, expired, expiringWithin7d, totalLocked };
+}
+
 // ------------------------------------------------------------ deep links
 /** Shareable claim link: ?balance=<id> auto-loads that quest;
  *  ?sponsor=<G…> auto-loads the sponsor's quest list. Invalid values are

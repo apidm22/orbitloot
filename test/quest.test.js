@@ -5,6 +5,9 @@ import {
   levelConfig, isWinningResult, maxScore, parsePredicate, questFromBalance, sponsorQuests,
   formatCountdown, attestationPayload, parseAttestationPayload, parseAsset,
   parseDeepLink, claimLink, isBalanceId,
+  DEMO_BALANCE_ID, horizonSponsorUrl, nextExplorerUrl, shortenAddress,
+  shortenBalanceId, expiryLabel, explorerStatusLabel, explorerRows,
+  filterExplorerRows, explorerStats,
 } from "../src/quest.js";
 
 // Real checksum-valid testnet addresses (from README proof runs).
@@ -201,4 +204,128 @@ test("sponsorQuests: only own quests, soonest expiry first", () => {
   assert.deepEqual(out.map(q => q.id), ["c", "a"]);
   assert.equal(out[0].state, "claimable-by-winner");
   assert.throws(() => sponsorQuests([], "bad", 1500), /checksum/);
+});
+
+// ------------------------------------------------------- Quest Explorer
+const mkQuest = (id, expiry, { amount = "1.0000000", asset = "native", winner = W, sponsor = S } = {}) => ({
+  id, amount, asset, sponsor,
+  claimants: expiry === null
+    ? [{ destination: winner, predicate: { unconditional: true } }]
+    : [{ destination: winner, predicate: { abs_before_epoch: String(expiry) } },
+       { destination: sponsor, predicate: { not: { abs_before_epoch: String(expiry) } } }],
+});
+const NOW = 1_700_000_000, DAY = 86400;
+
+test("explorerRows: status, expiry label, shortening, soonest expiry first", () => {
+  const rows = explorerRows([
+    mkQuest("b".repeat(72), NOW + 30 * DAY),
+    mkQuest("a".repeat(72), NOW + 12 * DAY + 4 * 3600, { amount: "5.0000000" }),
+  ], NOW);
+  assert.deepEqual(rows.map(r => r.id[0]), ["a", "b"]);
+  assert.equal(rows[0].state, "claimable-by-winner");
+  assert.equal(rows[0].statusLabel, "🟢 Claimable by winner");
+  assert.equal(rows[0].expiryLabel, "expires in 12d 4h");
+  assert.equal(rows[0].assetLabel, "XLM");
+  assert.equal(rows[0].winnerShort, `${W.slice(0, 6)}…${W.slice(-4)}`);
+  assert.equal(rows[0].idShort, `${"a".repeat(10)}…${"a".repeat(6)}`);
+});
+
+test("explorerRows: expired quest flips to sponsor-can-reclaim", () => {
+  const [row] = explorerRows([mkQuest("c".repeat(72), NOW - 2 * DAY)], NOW);
+  assert.equal(row.state, "reclaimable-by-sponsor");
+  assert.equal(row.statusLabel, "🟠 Expired — sponsor can reclaim");
+  assert.equal(row.expiryLabel, "expired 2d 0h ago");
+});
+
+test("explorerRows: issued asset keeps code + shortened issuer", () => {
+  const [row] = explorerRows(
+    [mkQuest("d".repeat(72), NOW + DAY, { amount: "25.0000000", asset: `USD:${S}` })], NOW);
+  assert.equal(row.assetCode, "USD");
+  assert.equal(row.assetIssuer, S);
+  assert.equal(row.assetLabel, `USD:${S.slice(0, 6)}…${S.slice(-4)}`);
+  assert.equal(row.asset, `USD:${S}`); // full asset string preserved for grouping
+});
+
+test("explorerRows: no-expiry (unconditional) quest sorts last, never 'expired'", () => {
+  const rows = explorerRows([
+    mkQuest("e".repeat(72), null),
+    mkQuest("f".repeat(72), NOW + DAY),
+  ], NOW);
+  assert.deepEqual(rows.map(r => r.id[0]), ["f", "e"]);
+  assert.equal(rows[1].state, "claimable");
+  assert.equal(rows[1].expiryLabel, "no expiry");
+  assert.equal(rows[1].expiresAtUnix, null);
+  assert.deepEqual(filterExplorerRows(rows, "claimable").map(r => r.id[0]), ["f", "e"]);
+  assert.deepEqual(filterExplorerRows(rows, "expired"), []);
+});
+
+test("filterExplorerRows: all / claimable / expired partitions", () => {
+  const rows = explorerRows([
+    mkQuest("1".repeat(72), NOW + DAY),
+    mkQuest("2".repeat(72), NOW - DAY),
+    mkQuest("3".repeat(72), null),
+  ], NOW);
+  assert.equal(filterExplorerRows(rows, "all").length, 3);
+  assert.deepEqual(filterExplorerRows(rows, "claimable").map(r => r.id[0]), ["1", "3"]);
+  assert.deepEqual(filterExplorerRows(rows, "expired").map(r => r.id[0]), ["2"]);
+  assert.equal(filterExplorerRows(rows, "bogus").length, 3); // never hide quests
+  assert.deepEqual(filterExplorerRows([], "claimable"), []);
+});
+
+test("explorerStats: counts, 7-day window, totals grouped by asset (exact sums)", () => {
+  const rows = explorerRows([
+    mkQuest("1".repeat(72), NOW + 3 * DAY, { amount: "0.1000000" }),
+    mkQuest("2".repeat(72), NOW + 7 * DAY, { amount: "0.2000000" }), // boundary: inside
+    mkQuest("3".repeat(72), NOW + 7 * DAY + 1, { amount: "5.0000000" }), // just outside
+    mkQuest("4".repeat(72), NOW - DAY, { amount: "25.0000000", asset: `USD:${S}` }),
+    mkQuest("5".repeat(72), null, { amount: "1.5000000", asset: `USD:${W2}` }),
+  ], NOW);
+  const stats = explorerStats(rows, NOW);
+  assert.equal(stats.open, 5);
+  assert.equal(stats.claimableNow, 4); // 3 timed + 1 unconditional
+  assert.equal(stats.expired, 1);
+  assert.equal(stats.expiringWithin7d, 2);
+  // 0.1 + 0.2 + 5 = 5.3 exactly (stroop math, no float drift); the two
+  // USD assets have different issuers and must NOT merge.
+  assert.deepEqual(stats.totalLocked.map(t => [t.label, t.amount]), [
+    ["XLM", "5.3"],
+    [`USD:${W2.slice(0, 6)}…${W2.slice(-4)}`, "1.5"],
+    [`USD:${S.slice(0, 6)}…${S.slice(-4)}`, "25"],
+  ]);
+});
+
+test("explorerStats + rows: empty list is a clean zero state", () => {
+  assert.deepEqual(explorerRows([], NOW), []);
+  assert.deepEqual(explorerRows(null, NOW), []);
+  assert.deepEqual(explorerStats([], NOW),
+    { open: 0, claimableNow: 0, expired: 0, expiringWithin7d: 0, totalLocked: [] });
+});
+
+test("horizonSponsorUrl + pagination: sponsor filter, checksum, next-page rules", () => {
+  const url = horizonSponsorUrl("https://horizon-testnet.stellar.org/", S);
+  assert.equal(url,
+    `https://horizon-testnet.stellar.org/claimable_balances?sponsor=${S}&limit=50&order=desc`);
+  assert.throws(() => horizonSponsorUrl("https://horizon-testnet.stellar.org", "G" + "A".repeat(55)), /checksum/);
+  const full = { _embedded: { records: Array(50).fill({}) },
+    _links: { next: { href: "https://horizon-testnet.stellar.org/claimable_balances?cursor=abc&limit=50&order=desc&sponsor=" + S } } };
+  assert.match(nextExplorerUrl(full, "https://horizon-testnet.stellar.org"), /cursor=abc/);
+  // Short page = end, even though Horizon still emits a next link.
+  const short = { _embedded: { records: [{}] }, _links: full._links };
+  assert.equal(nextExplorerUrl(short, "https://horizon-testnet.stellar.org"), null);
+  // Never follow a next link off the Horizon origin/endpoint.
+  const evil = { _embedded: { records: Array(50).fill({}) },
+    _links: { next: { href: "https://evil.example/claimable_balances?cursor=abc" } } };
+  assert.equal(nextExplorerUrl(evil, "https://horizon-testnet.stellar.org"), null);
+  assert.equal(nextExplorerUrl(null, "https://horizon-testnet.stellar.org"), null);
+});
+
+test("explorer labels: demo id valid, claimed-gone chip, shortening edges", () => {
+  assert.equal(isBalanceId(DEMO_BALANCE_ID), true);
+  assert.equal(explorerStatusLabel("claimed"), "⚪ Claimed / gone");
+  assert.equal(explorerStatusLabel("whatever"), "⚪ Unknown predicate");
+  assert.equal(expiryLabel(null), "no expiry");
+  assert.equal(expiryLabel(0), "expires in 0s");
+  assert.equal(shortenAddress(null), "—");
+  assert.equal(shortenAddress("GSHORT"), "GSHORT");
+  assert.equal(shortenBalanceId(null), "—");
 });

@@ -33,7 +33,7 @@ Requires Node ≥ 20. No environment variables or secrets are needed.
 
 ```bash
 npm install
-npm test            # 23 unit tests: validation, predicates, Horizon parsing, attestation
+npm test            # 32 unit tests: validation, predicates, Horizon parsing, attestation, Quest Explorer
 npm run serve       # game + API at http://localhost:4173
 npm run proof       # full testnet flow: Friendbot fund -> lock reward -> winner claims
 npm run proof:asset # issued-asset (test USD) lock -> claim, with trustlines
@@ -75,13 +75,25 @@ npm run build:static # static-hostable bundle in dist-static/ (see docs/HOSTING.
   With the [Freighter](https://freighter.app) wallet (now Varial) connected on testnet,
   the sponsor locks the prize in-browser; without it, the form validates the quest and
   points to the fallback proof scripts above. **Batch mode** locks prizes for up to 20
-  winners in one transaction.
+  winners in one transaction (batch lock is proven on-chain via the proof script —
+  tx hash below; Freighter UI batch signing uses the same signing path but has **not**
+  been tested against the real extension).
 - **Live quest state from Horizon:** look up any claimant address or claimable-balance id
   and see 🟢 claimable-by-winner / 🟠 expired–sponsor-can-reclaim / ⚪ claimed-gone,
   with expiry countdown and stellar.expert links. **Shareable claim links**
   (`?balance=<id>`) auto-load a quest, `?sponsor=<G…>` loads a sponsor's quest list
   ("Quests I sponsored"), and every quest card carries its share link. If the wallet is
   connected as the entitled claimant, a Claim button appears.
+- **🧭 Quest Explorer (v0.5):** anyone can browse a sponsor's open quests — paste a
+  sponsor G-address (checksum-validated) or hit **“Load demo quests”**, which resolves
+  the live demo quest's sponsor from Horizon and lists their quests. Cards show amount +
+  asset, status chip (🟢 claimable by winner / 🟠 expired–sponsor can reclaim), human
+  expiry (“expires in 31d 12h”), shortened winner/balance id, share/claim deep link and
+  stellar.expert link; a stats strip totals open quests, total locked per asset, and
+  quests expiring within 7 days; All / Claimable now / Expired filters, soonest expiry
+  first. **Judges, 10 seconds:** open the live demo, scroll to Quest Explorer, click
+  “Load demo quests” — the quest you see is a real unclaimed testnet balance, read live
+  from Horizon (`claimable_balances?sponsor=…`, paginated), not mock data.
 - **Zero build step:** vanilla HTML/JS served by a tiny Node server; the browser imports
   the same `src/quest.js` logic the unit tests cover.
 
@@ -105,19 +117,20 @@ unchanged on mainnet with real XLM or a stablecoin asset; this demo is testnet-o
 ## Architecture
 
 ```
-public/index.html     games + quest/batch forms + Horizon panel (vanilla JS, no build step)
+public/index.html     games + quest/batch forms + Horizon panel + Quest Explorer (vanilla JS)
 src/quest.js          pure logic, unit-tested, THE shared implementation for browser,
                       server, proof scripts and tests: StrKey checksum validation,
                       quest/batch/asset validation, claimant predicates (claimantSpecs
                       + sdkClaimants), level configs, score caps, Horizon parsing,
-                      sponsor quest list, deep links, attestation payload
+                      sponsor quest list, Quest Explorer rows/stats/filters/pagination,
+                      deep links, attestation payload
 src/attest.js         attestation service: sign / verify / one-time-nonce consume,
                       expiry + lock binding (throwaway testnet key)
 scripts/serve.mjs     static server + GET /api/health, POST /api/attest, POST /api/verify
 scripts/proof-testnet.mjs   end-to-end proof: Friendbot -> lock -> claim on testnet
 scripts/proof-extended.mjs  issued-asset + batch + fresh-demo-quest proofs
 scripts/build-static.mjs    static-hostable bundle (dist-static/)
-test/                 23 tests (node:test, no framework dependency)
+test/                 32 tests (node:test, no framework dependency)
 docs/                 real screenshots/GIF, HOSTING.md, demo video
 ```
 
@@ -179,12 +192,15 @@ Try the Horizon panel yourself:
 
 ## Status / honesty box
 
-Working now, verified 13 Dec 2026 (clean-clone QA: fresh copy → `npm install` →
-`npm test` 23/23 → `npm run serve` smoke incl. attest/verify, score=99 rejection,
-consume + replay rejection → `npm run proof`, `proof:asset`, `proof:batch` lock+claim
-on testnet → static bundle served by a plain file server): both games with levels,
+Working now, verified 13–14 Dec 2026 (13 Dec clean-clone QA: fresh copy →
+`npm install` → `npm test` 23/23 at that version → `npm run serve` smoke incl.
+attest/verify, score=99 rejection, consume + replay rejection → `npm run proof`,
+`proof:asset`, `proof:batch` lock+claim on testnet → static bundle served by a plain
+file server; 14 Dec v0.5: `npm test` 32/32 and the Quest Explorer rendered headless
+against live Horizon, showing the real demo quest): both games with levels,
 hardened attestation, quest + batch forms, XLM/test-USD assets, shareable claim links,
-sponsor quest list, live Horizon lookup, and the complete lock→claim escrow flow.
+sponsor quest list, live Horizon lookup, Quest Explorer, and the complete
+lock→claim escrow flow.
 
 Not yet / caveats:
 
@@ -195,12 +211,15 @@ Not yet / caveats:
   and claim via the deep-link quest card
   ([`4d9e83ce…`](https://stellar.expert/explorer/testnet/tx/4d9e83ceec2ad9d17b4f724e6f94b493535fe53f744c69862d43a58794594b16)).
   It uses the extension's external-message protocol and still degrades to the
-  paste-address + proof-script fallback if anything doesn't respond. Batch locking
-  via the wallet uses the same signing path but was proven via the proof script.
+  paste-address + proof-script fallback if anything doesn't respond. **Batch:**
+  the batch lock itself is proven on-chain via the proof script (one tx, 2 winners,
+  hash above); Freighter UI batch signing uses the same signing path as the tested
+  single lock but has **not** been tested against the real extension.
 - Browser gameplay is not cheat-proof (see anti-cheat section for exact attestation limits).
-- No leaderboard or persistent quest database: quest state lives on Horizon (sponsor list
-  and claim links read it live), which is the point — but there is no off-chain history
-  once a balance is claimed.
+- No leaderboard or persistent quest database: quest state lives on Horizon (sponsor list,
+  Quest Explorer and claim links read it live), which is the point — but there is no
+  off-chain history once a balance is claimed. The Explorer therefore lists only
+  still-open quests; a claimed quest shows as “claimed / gone” when looked up by id.
 - Claiming an issued asset needs a trustline first (the proof script opens them; the UI
   says so). A brand-new winner also needs a funded Stellar account to claim at all.
 - Testnet only in this demo; mainnet is not enabled here.
@@ -209,7 +228,8 @@ Not yet / caveats:
 
 - **Working product:** clone-and-run in three commands (or click the live demo at
   https://apidm22.github.io/orbitloot/), two
-  playable quest games, live Horizon state with shareable claim links, and repeated
+  playable quest games, live Horizon state with shareable claim links, a public Quest
+  Explorer anyone can browse without an account, and repeated
   lock→claim runs on testnet with tx hashes above — XLM, issued asset, and batch —
   including one from a clean clone with fresh keys.
 - **Innovation:** escrow semantics (winner-before-expiry / sponsor-after-expiry) with no
@@ -221,7 +241,8 @@ Not yet / caveats:
   real stablecoin issuer), and ~5s settlement / sub-cent fees make the unit economics work.
 - **Code quality:** one dependency, zero build step, one pure-logic implementation shared
   by browser/server/proof-scripts/tests (no duplicated predicates), full StrKey checksum
-  validation, 23 unit tests incl. exploit regressions (run via `npm test`; a GitHub
+  validation, 32 unit tests incl. exploit regressions and Quest Explorer edge cases
+  (run via `npm test`; a GitHub
   Actions workflow file exists in the project but is not yet on GitHub — the push
   token lacked the `workflow` scope, so CI is not claimed as live), honest limitations
   documented, no secrets in the repo (throwaway testnet keys are gitignored, mode 600).

@@ -1,6 +1,6 @@
 {
   "name": "orbitloot",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "license": "MIT",
   "description": "OrbitLoot \u2014 browser quest game with time-locked Stellar claimable-balance rewards",

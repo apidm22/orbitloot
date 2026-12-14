@@ -28,6 +28,12 @@ label{display:block;margin:10px 0 4px;font-size:14px;color:var(--mut)}
 .quest{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px}
 pre{background:#0e1330;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;font-size:13px;white-space:pre-wrap;word-break:break-all}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
+.stat{background:#0e1330;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat b{display:block;font-size:22px;line-height:1.2}.stat span{color:var(--mut);font-size:13px}
+.filters{display:flex;gap:8px;margin:10px 0;flex-wrap:wrap}.filters button{background:#232b52;padding:7px 14px;font-size:14px}
+.filters button.on{background:var(--acc)}
+.quest .meta{display:flex;gap:6px 14px;flex-wrap:wrap;margin-top:6px}
 </style></head><body>
 <h1>🪐 OrbitLoot</h1>
 <p>Communities run browser-game quests; sponsors lock the prize as a <b>time-locked Stellar
@@ -128,6 +134,29 @@ npm run proof</pre>
   <div id="lookupOut"></div>
 </div>
 
+<div class="card" id="explorerCard">
+  <h2>🧭 Quest Explorer — browse open quests</h2>
+  <p>Every open quest is a live claimable balance on Stellar testnet. Enter a
+  sponsor's address to browse their quests straight from Horizon — no account,
+  no database, nothing mocked. Claimed prizes disappear on-chain, so what you
+  see here is exactly what is still locked.</p>
+  <label for="explorerAddr">Sponsor address (G…)</label>
+  <div class="row"><input id="explorerAddr" placeholder="G…" autocomplete="off" style="flex:1;min-width:220px">
+  <button id="explorerBtn">Browse quests</button>
+  <button id="explorerDemoBtn" class="ghost">▶ Load demo quests</button></div>
+  <p><small>“Load demo quests” resolves the sponsor of the live demo quest from
+  Horizon, then lists that sponsor's open quests. Share a sponsor's board with
+  <code>?sponsor=&lt;G…&gt;</code>; share one quest with its
+  <code>?balance=&lt;id&gt;</code> claim link.</small></p>
+  <div class="filters" role="group" aria-label="Filter quests">
+    <button data-explorer-filter="all" class="on">All</button>
+    <button data-explorer-filter="claimable">🟢 Claimable now</button>
+    <button data-explorer-filter="expired">🟠 Expired</button>
+  </div>
+  <div id="explorerStats"></div>
+  <div id="explorerOut"><p class="mut">No sponsor loaded yet — try the demo quests.</p></div>
+</div>
+
 <div class="card"><h2>How it works</h2><ol>
 <li>Player wins the quest in the browser; the server signs a win attestation.</li>
 <li>Sponsor creates a claimable balance: winner may claim before expiry;
@@ -137,7 +166,10 @@ sponsor may reclaim only after expiry (Stellar claimant predicates).</li>
 
 <script type="module">
 import { levelConfig, validateQuest, validateBatch, questFromBalance, sponsorQuests,
-  formatCountdown, isStellarAddress, sdkClaimants, sdkAsset, parseDeepLink } from "/quest.js";
+  formatCountdown, isStellarAddress, sdkClaimants, sdkAsset, parseDeepLink,
+  DEMO_BALANCE_ID, EXPLORER_PAGE_SIZE, EXPLORER_MAX_PAGES, horizonSponsorUrl,
+  nextExplorerUrl, explorerRows, filterExplorerRows, explorerStats,
+  shortenAddress } from "/quest.js";
 const $ = id => document.getElementById(id);
 const HORIZON = "https://horizon-testnet.stellar.org";
 const EXPLORER = "https://stellar.expert/explorer/testnet";
@@ -600,13 +632,139 @@ async function claimBalance(btn) {
     }, 180000);
     const hash = await submitSignedTx(signed.signedTransaction);
     status.innerHTML = `✅ Claimed! Tx <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener"><code>${hash}</code></a>`;
-    setTimeout(lookup, 1500);
+    setTimeout(() => { lookup(); if (explorerSponsor) loadExplorer(explorerSponsor); }, 1500);
   } catch (e) { status.textContent = `⚠️ ${e.message}`; btn.disabled = false; }
 }
+
+// ------------------------------------------------------------ Quest Explorer
+// Public browsing of a sponsor's open quests, live from Horizon
+// (sponsor filter, paginated). Pure parsing/stats/filtering lives in
+// quest.js (unit-tested); this is fetch + render only.
+let explorerSponsor = null, explorerAll = [], explorerFilter = "all";
+
+async function fetchSponsorRecords(sponsor) {
+  const records = [], seen = new Set();
+  let url = horizonSponsorUrl(HORIZON, sponsor);
+  while (url && seen.size < EXPLORER_MAX_PAGES && !seen.has(url)) {
+    seen.add(url);
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`Horizon HTTP ${r.status}`);
+    const page = await r.json();
+    const recs = page?._embedded?.records;
+    if (!Array.isArray(recs)) throw new Error("unexpected Horizon response");
+    records.push(...recs);
+    url = nextExplorerUrl(page, HORIZON, EXPLORER_PAGE_SIZE);
+  }
+  return { records, truncated: Boolean(url) };
+}
+
+function explorerCard(q) {
+  const [cls] = BADGES[q.state] || BADGES.unknown;
+  const canClaim = connectedAddr &&
+    ((q.state === "claimable-by-winner" && connectedAddr === q.winner) ||
+     (q.state === "reclaimable-by-sponsor" && connectedAddr === q.sponsor));
+  const winner = q.winner
+    ? `<a href="${EXPLORER}/account/${q.winner}" target="_blank" rel="noopener" title="${esc(q.winner)}"><code>${esc(q.winnerShort)}</code></a>`
+    : "—";
+  return `<div class="quest">
+    <span class="badge ${cls}">${esc(q.statusLabel)}</span>
+    <b>${esc(q.amount)} ${esc(q.assetLabel)}</b>
+    <span class="mut" ${q.expiresAtUnix ? `title="Expiry ${new Date(q.expiresAtUnix * 1000).toLocaleString()}"` : ""}>· ${esc(q.expiryLabel)}</span>
+    <div class="meta"><small>Winner ${winner}</small>
+    <small>Balance <a href="${EXPLORER}/claimable-balance/${q.id}" target="_blank" rel="noopener" title="${esc(q.id)}"><code>${esc(q.idShort)}</code></a></small>
+    <small><a href="?balance=${esc(q.id)}">Share / claim link</a></small></div>
+    ${canClaim ? `<p><button data-claim="${esc(q.id)}">Claim with Freighter</button> <span data-claim-status></span></p>` : ""}
+  </div>`;
+}
+
+function renderExplorer(truncated = false) {
+  const nowUnix = Math.floor(Date.now() / 1000);
+  const stats = explorerStats(explorerAll, nowUnix);
+  const locked = stats.totalLocked.length
+    ? stats.totalLocked.map(t => `${esc(t.amount)} ${esc(t.label)}`).join(" + ")
+    : "0";
+  $("explorerStats").innerHTML = `<div class="stats">
+    <div class="stat"><b>${stats.open}</b><span>open quests</span></div>
+    <div class="stat"><b>${locked}</b><span>total locked</span></div>
+    <div class="stat"><b>${stats.expiringWithin7d}</b><span>expiring within 7 days</span></div>
+  </div>`;
+  const rows = filterExplorerRows(explorerAll, explorerFilter);
+  const head = `<p><b>${stats.open} open quest(s)</b> sponsored by ` +
+    `<a href="${EXPLORER}/account/${explorerSponsor}" target="_blank" rel="noopener" title="${esc(explorerSponsor)}"><code>${esc(shortenAddress(explorerSponsor))}</code></a> ` +
+    `· <a href="?sponsor=${esc(explorerSponsor)}">share this board</a>` +
+    `${truncated ? ` · <span class="mut">showing first ${explorerAll.length} (page cap)</span>` : ""}</p>`;
+  const empty = explorerAll.length === 0
+    ? "<p>No open quests for this sponsor — nothing locked yet, or every prize was already claimed/reclaimed.</p>"
+    : explorerFilter === "claimable"
+      ? "<p>No quests claimable right now — try the Expired filter.</p>"
+      : "<p>No expired quests — everything here is still claimable by its winner.</p>";
+  $("explorerOut").innerHTML = head + (rows.length ? rows.map(explorerCard).join("") : empty);
+  $("explorerOut").querySelectorAll("[data-claim]").forEach(btn => btn.onclick = () => claimBalance(btn));
+}
+
+async function loadExplorer(sponsor) {
+  const out = $("explorerOut");
+  if (!isStellarAddress(sponsor)) {
+    $("explorerStats").innerHTML = "";
+    out.innerHTML = "<p>⚠️ That is not a valid Stellar G-address (checksum check failed) — " +
+      "paste the sponsor's full address, or load the demo quests.</p>";
+    return;
+  }
+  explorerSponsor = sponsor;
+  $("explorerAddr").value = sponsor;
+  out.innerHTML = "<p class='mut'>Querying Horizon testnet for open quests…</p>";
+  try {
+    const { records, truncated } = await fetchSponsorRecords(sponsor);
+    explorerAll = explorerRows(records, Math.floor(Date.now() / 1000));
+    renderExplorer(truncated);
+  } catch (e) {
+    explorerAll = [];
+    $("explorerStats").innerHTML = "";
+    out.innerHTML = `<p>⚠️ Could not reach Horizon testnet (${esc(e.message)}). ` +
+      `The quests are still on-chain — check your connection and try again.</p>`;
+  }
+}
+$("explorerBtn").onclick = () => loadExplorer($("explorerAddr").value.trim());
+$("explorerAddr").addEventListener("keydown", e => {
+  if (e.key === "Enter") loadExplorer($("explorerAddr").value.trim());
+});
+document.querySelectorAll("[data-explorer-filter]").forEach(btn => {
+  btn.onclick = () => {
+    explorerFilter = btn.dataset.explorerFilter;
+    document.querySelectorAll("[data-explorer-filter]")
+      .forEach(b => b.classList.toggle("on", b === btn));
+    if (explorerSponsor) renderExplorer();
+  };
+});
+$("explorerDemoBtn").onclick = async () => {
+  const out = $("explorerOut");
+  out.innerHTML = "<p class='mut'>Resolving the live demo quest on Horizon…</p>";
+  try {
+    const r = await fetch(`${HORIZON}/claimable_balances/${DEMO_BALANCE_ID}`);
+    if (r.status === 404) {
+      $("explorerStats").innerHTML = "";
+      out.innerHTML = `<p><span class="badge b-grey">⚪ Claimed / gone</span> The demo quest ` +
+        `was already claimed — paste any sponsor address above to browse their quests.</p>`;
+      return;
+    }
+    if (!r.ok) throw new Error(`Horizon HTTP ${r.status}`);
+    const demo = await r.json();
+    if (!isStellarAddress(demo.sponsor)) throw new Error("demo quest has no sponsor on Horizon");
+    await loadExplorer(demo.sponsor);
+  } catch (e) {
+    $("explorerStats").innerHTML = "";
+    out.innerHTML = `<p>⚠️ Could not reach Horizon testnet (${esc(e.message)}). Try again in a moment.</p>`;
+  }
+};
 
 switchGame("star-catch");
 // Shareable links: ?balance=<id> loads that quest, ?sponsor=<G…> the sponsor list.
 const deep = parseDeepLink(location.search);
 if (deep.balanceId) { $("lookupAddr").value = deep.balanceId; lookup(); }
-else if (deep.sponsor) { $("sponsorAddr").value = deep.sponsor; lookupSponsored(); }
+else if (deep.sponsor) {
+  $("sponsorAddr").value = deep.sponsor;
+  $("explorerAddr").value = deep.sponsor;
+  lookupSponsored();
+  loadExplorer(deep.sponsor);
+}
 </script></body></html>
