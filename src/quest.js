@@ -420,6 +420,82 @@ export function explorerStats(rows, nowUnix) {
   return { open: list.length, claimableNow, expired, expiringWithin7d, totalLocked };
 }
 
+// ---------------------------------------------------------- Quest Board
+// Curated multi-sponsor board (v0.7). Horizon can filter claimable
+// balances by sponsor or claimant, but has NO global "all open quests"
+// list — so a board can only aggregate sponsors it knows about. This
+// registry is that known set, disclosed as curated in the UI/README:
+// every row is still read live from Horizon per sponsor, nothing is
+// mocked, and any sponsor not listed here is browsable in the Explorer
+// by pasting their address. Add a sponsor by adding one entry below
+// (real G-address + label; no placeholders).
+export const DEMO_SPONSOR =
+  "GCVVPDB7W7P3UYY34GDR4UAVLGNNDUR52AW2TSJJVSOKMU2R3ATIN7PR";
+export const CURATED_SPONSORS = [
+  { address: DEMO_SPONSOR, label: "OrbitLoot demo quests",
+    note: "Seeded demo quests on Stellar testnet (no real funds)" },
+];
+export const MAX_CURATED_SPONSORS = 12; // one Horizon query chain each
+
+/** Validate + normalise a curated sponsor registry: checksum-valid
+ *  addresses only, de-duplicated (first label wins), labels trimmed
+ *  with a shortened-address fallback, hard cap. Throws on bad entries
+ *  so a typo'd registry fails loudly in tests, not silently in the UI. */
+export function curatedSponsors(list = CURATED_SPONSORS) {
+  if (!Array.isArray(list) || list.length === 0) {
+    throw new Error("curated sponsor registry must be a non-empty list");
+  }
+  if (list.length > MAX_CURATED_SPONSORS) {
+    throw new Error(`curated sponsor registry exceeds cap (${MAX_CURATED_SPONSORS})`);
+  }
+  const seen = new Set(), out = [];
+  for (const entry of list) {
+    const address = typeof entry === "string" ? entry : entry?.address;
+    if (!isStellarAddress(address)) {
+      throw new Error(`curated sponsor is not a valid Stellar G-address (checksum): ${address}`);
+    }
+    if (seen.has(address)) continue;
+    seen.add(address);
+    const label = typeof entry?.label === "string" && entry.label.trim()
+      ? entry.label.trim().slice(0, 60) : shortenAddress(address);
+    out.push({ address, label,
+      note: typeof entry?.note === "string" ? entry.note.trim().slice(0, 160) : "" });
+  }
+  return out;
+}
+
+/**
+ * Merge per-sponsor Explorer rows into one board: annotate each row
+ * with the sponsor it was listed under (boardSponsor + sponsorLabel —
+ * a balance's reclaim claimant can differ from its sponsor, so the
+ * listing sponsor is kept explicitly), de-duplicate by balance id
+ * (same quest under two registry entries shows once), soonest expiry
+ * first, no-expiry last. Pure: callers do the Horizon fetches.
+ */
+export function mergeBoardRows(groups) {
+  const seen = new Set(), rows = [];
+  for (const group of groups || []) {
+    for (const row of group?.rows || []) {
+      if (!row?.id || seen.has(row.id)) continue;
+      seen.add(row.id);
+      rows.push({ ...row, boardSponsor: group.sponsor,
+        sponsorLabel: group.label || shortenAddress(group.sponsor) });
+    }
+  }
+  return rows.sort((a, b) =>
+    (a.expiresAtUnix ?? Infinity) - (b.expiresAtUnix ?? Infinity) ||
+    String(a.id).localeCompare(String(b.id)));
+}
+
+/** Board stats: Explorer stats (open / claimable / expired / expiring
+ *  ≤7d / total locked per asset) plus the sponsor count aggregated. */
+export function boardStats(rows, nowUnix, sponsorCount) {
+  const list = rows || [];
+  const sponsors = sponsorCount ??
+    new Set(list.map((r) => r.boardSponsor || r.sponsor).filter(Boolean)).size;
+  return { ...explorerStats(list, nowUnix), sponsors };
+}
+
 // ------------------------------------------------------------ deep links
 /** Shareable claim link: ?balance=<id> auto-loads that quest;
  *  ?sponsor=<G…> auto-loads the sponsor's quest list. Invalid values are

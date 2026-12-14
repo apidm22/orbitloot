@@ -1,25 +1,49 @@
 # OrbitLoot — run instructions for agents/judges
 
-Node ≥ 20, zero build step, Stellar **testnet only** (no real funds).
+Node ≥ 20, zero build step, Stellar **testnet only** (no real funds). v0.7.0.
 
 ```bash
 npm install
-npm test            # 32 unit tests (quest logic, Horizon parsing, attestation, Quest Explorer)
-npm run serve       # demo at http://localhost:4173 (games, quest form, Horizon lookup, Quest Explorer)
-npm run proof       # end-to-end testnet: Friendbot fund -> lock prize -> winner claims
-npm run proof:asset # issued-asset (test USD) lock -> claim with trustlines
-npm run proof:batch # batch multi-winner lock in one transaction
+npm test             # 59 unit tests (quest logic, Horizon parsing, attestation,
+                     #   Quest Explorer/Board, agent API prepare, bots, widget, MCP)
+npm run serve        # demo + agent API at http://localhost:4173 (GET /api lists endpoints)
+npm run mcp          # MCP server on stdio (mcp/README.md has client config)
+npm run bot:selftest # Telegram + Discord adapters, token-free (stub API)
+npm run proof        # end-to-end testnet: Friendbot fund -> lock prize -> winner claims
+npm run proof:asset  # issued-asset (test USD) lock -> claim with trustlines
+npm run proof:batch  # batch multi-winner lock in one transaction
 npm run build:static # static bundle in dist-static/ (docs/HOSTING.md)
 ```
 
 Notes:
 - `.wallet/` holds throwaway testnet keys (mode 600, gitignored), created on first run.
   Never print/commit them; never use them on mainnet.
-- Layout: `public/index.html` (UI, imports `/quest.js`), `src/quest.js` (pure logic,
-  tested, shared by UI/server/scripts/tests), `src/attest.js` (attestation service:
-  score caps, one-time nonce consume, expiry, lock binding), `scripts/serve.mjs`
-  (static + `/api/attest` + `/api/verify`), `scripts/proof-testnet.mjs`,
-  `scripts/proof-extended.mjs`, `scripts/lib.mjs`, `scripts/build-static.mjs`, `test/`.
+- Layout: `public/index.html` (UI incl. Quest Board, imports `/quest.js`), `public/widget.js`
+  (embeddable live-quest widget, imports `./quest.js` from its own origin),
+  `src/quest.js` (pure logic, tested, shared by UI/server/scripts/tests),
+  `src/attest.js` (attestation service: score caps, one-time nonce consume,
+  expiry, lock binding), `src/agent.js` (agent/community pure logic: prepare
+  validation, bot parsing/formatting, Discord embeds/slash), `src/prepare.js`
+  (unsigned lock XDR builder — sponsor signs, no keys held),
+  `src/horizon.js` (shared Horizon read client for serve + MCP: sponsor
+  pagination, balance lookup, account sequence; read-only),
+  `mcp/server.mjs` + `mcp/tools.mjs` + `mcp/README.md` (zero-dep MCP over
+  stdio: list/get/demo/board/prepare/verify; stdout is protocol, logs to
+  stderr; read tools need no install, prepare/verify lazily import the SDK),
+  `bots/telegram.mjs` + `bots/discord.mjs` + `bots/handler.mjs` (zero new deps;
+  token from env only, `--dry-run` selftest needs none),
+  `scripts/serve.mjs` (static + agent API: `GET /api`, `/api/health`,
+  `/api/quests?sponsor=`, `/api/quest/<balanceId>`, `POST /api/quest/prepare`,
+  `/api/attest`, `/api/verify`; CORS open on `/api/*`),
+  `scripts/proof-testnet.mjs`, `scripts/proof-extended.mjs`, `scripts/lib.mjs`,
+  `scripts/build-static.mjs` (copies widget.js too), `test/`.
+- Agent API rule: bots/agents/MCP prepare UNSIGNED XDR, sponsor signs in Freighter.
+  Claim link (`?balance=<id>`) only exists after the lock lands; prepare returns
+  sponsor-board link + claim template. Keep that wording honest.
+- Bots go live only with the operator's own TELEGRAM_BOT_TOKEN /
+  DISCORD_WEBHOOK_URL (env only, never commit); Discord slash hosting is a
+  tested handler stub, not a hosted bot. Static demo has no `/api` — widget
+  still works there (Horizon-direct).
 - Freighter/Varial lock/claim tested against the real extension v5.54.0 on testnet
   (13 Dec 2026, tx hashes in README); paste-address + proof-script fallback remains.
   Batch lock is proven on-chain via the proof script only — Freighter UI batch
@@ -28,4 +52,17 @@ Notes:
   `claimable_balances?sponsor=…` (paginated, limit 50, cap 10 pages); pure logic
   in src/quest.js (explorerRows/Stats/filterExplorerRows), demo button resolves
   DEMO_BALANCE_ID's sponsor live. No mock data anywhere in the Explorer.
-- PLAN.md, MOCK-JUDGE.md, BUIDL-DRAFT.md are internal — exclude from the public repo.
+- Quest Board (v0.7.0): curated multi-sponsor aggregation — registry
+  CURATED_SPONSORS + DEMO_SPONSOR in src/quest.js (curatedSponsors/
+  mergeBoardRows/boardStats), UI section auto-loads, MCP
+  orbitloot_quest_board shares the logic. Horizon has NO global
+  claimable-balance list: always disclose the board as curated, never as
+  "all quests on Stellar". Registry entries must be real checksum-valid
+  addresses with labels — no placeholders (tests enforce).
+- MCP verify_attestation is check-only + fail-closed: valid requires a
+  pinned attester (expectedAttester arg or ORBITLOOT_ATTESTER env); it never
+  consumes the nonce — the issuing server's /api/verify consume step gates
+  locks. Keep that wording exact. MCP tests use a stub Horizon (offline,
+  deterministic); live demo-sponsor smoke is manual, recorded in README.
+- PLAN.md, MOCK-JUDGE.md, BUIDL-DRAFT.md, RESEARCH* are internal — exclude from
+  the public repo.

@@ -33,8 +33,10 @@ Requires Node ≥ 20. No environment variables or secrets are needed.
 
 ```bash
 npm install
-npm test            # 32 unit tests: validation, predicates, Horizon parsing, attestation, Quest Explorer
+npm test            # 59 unit tests: validation, predicates, Horizon parsing, attestation, Quest Explorer/Board, agent API/bots/widget, MCP
+npm run bot:selftest # Telegram + Discord adapters, token-free selftest (stub API)
 npm run serve       # game + API at http://localhost:4173
+npm run mcp         # MCP server on stdio for AI agents (see mcp/README.md)
 npm run proof       # full testnet flow: Friendbot fund -> lock reward -> winner claims
 npm run proof:asset # issued-asset (test USD) lock -> claim, with trustlines
 npm run proof:batch # batch: lock prizes for 2 winners in ONE transaction
@@ -92,10 +94,115 @@ npm run build:static # static-hostable bundle in dist-static/ (see docs/HOSTING.
   stellar.expert link; a stats strip totals open quests, total locked per asset, and
   quests expiring within 7 days; All / Claimable now / Expired filters, soonest expiry
   first. **Judges, 10 seconds:** open the live demo, scroll to Quest Explorer, click
-  “Load demo quests” — the quest you see is a real unclaimed testnet balance, read live
+  “Load demo quests” — the quests you see (9 seeded demo quests, 55 XLM total at
+  seeding on 14 Dec) are real unclaimed testnet balances, read live
   from Horizon (`claimable_balances?sponsor=…`, paginated), not mock data.
+- **📋 Quest Board (v0.7):** open quests aggregated across a **curated sponsor
+  registry** (`CURATED_SPONSORS` in `src/quest.js`, currently the demo sponsor),
+  each sponsor queried live from Horizon and merged soonest-expiry first, with
+  sponsor/open/total-locked/claimable/expiring-≤7d stats and All / Claimable /
+  Expired filters. It loads automatically on page open. Horizon has no global
+  claimable-balance list (sponsor/claimant filters only), so the board is
+  disclosed as curated in the UI — not a claim to list every quest on Stellar;
+  any unlisted sponsor is browsable in the Explorer by address. One sponsor's
+  Horizon lookup failing warns and renders the rest instead of blanking.
 - **Zero build step:** vanilla HTML/JS served by a tiny Node server; the browser imports
   the same `src/quest.js` logic the unit tests cover.
+
+## Agent & community API (v0.6)
+
+Communities don't live in a quest form — they live in Discord/Telegram, and
+increasingly an AI agent runs the event. So OrbitLoot exposes the escrow as a
+small JSON API (`npm run serve`; `GET /api` lists endpoints). The key design
+rule: **agents and bots prepare, sponsors sign.** Nothing here holds a sponsor
+key, so a bot can create a quest for a community without ever being able to
+spend the sponsor's funds.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/health` | version, network, attester, endpoint list |
+| `GET /api/quests?sponsor=G…[&filter=all\|claimable\|expired]` | sponsor's open quests, live from Horizon (same Explorer logic as the UI), with stats + claim links |
+| `GET /api/quest/<balanceId>` | one quest; 404 = claimed/gone |
+| `POST /api/quest/prepare` | validate `{sponsor, winner, amount, asset?, expiryDays?\|expiresAtUnix?\|expiresInMinutes?}` → **unsigned** lock-transaction XDR + human summary + sponsor-board link. Sponsor signs in Freighter/Stellar Lab within 15 min |
+| `POST /api/attest`, `POST /api/verify` | win attestation (see anti-cheat section) |
+
+```bash
+curl -s localhost:4173/api/quests?sponsor=GCVVPDB7W7P3UYY34GDR4UAVLGNNDUR52AW2TSJJVSOKMU2R3ATIN7PR
+curl -s -X POST localhost:4173/api/quest/prepare -H 'content-type: application/json' \
+  -d '{"sponsor":"G…","winner":"G…","amount":"5","expiryDays":7}'
+# -> { unsignedXdr, summary, links: { sponsorBoard, claimTemplate }, … }
+```
+
+Bad input is rejected with a clear error (StrKey checksum, amount caps,
+winner ≠ sponsor, expiry 60s–365d; an unfunded sponsor gets "fund it first").
+The claim link (`?balance=<id>`) can only exist after the lock lands — the
+balance id is minted by that transaction — so prepare returns the board link
+plus the claim-link template, and `/api/quests` lists the real claim link
+once it's on-chain. CORS is open on `/api/*` so browser agents/widgets can call it.
+
+**Telegram bot** (`bots/telegram.mjs`, zero new dependencies, Bot API via
+fetch): `/quests <sponsor>`, `/claim <balanceId>`, and
+`/quest <sponsor> <winner> <amount> [expiryDays] [asset]` which replies with
+the unsigned XDR for the sponsor to sign. **Discord** (`bots/discord.mjs`):
+webhook quest-board embeds (no bot account needed) plus slash-command
+definitions (`/quests`, `/claim`, `/quest`) and an interaction handler sharing
+the same command logic. Verify both without any token:
+
+```bash
+npm run bot:selftest   # parsing/formatting/prepare round-trip vs a stub API
+```
+
+**Embeddable widget** — a community site shows a sponsor's live open quests
+(read straight from Horizon, no OrbitLoot server, no mock data):
+
+```html
+<div data-orbitloot-sponsor="G…SPONSOR"></div>
+<script type="module" src="https://apidm22.github.io/orbitloot/widget.js"></script>
+```
+
+Optional `data-orbitloot-base`, `data-orbitloot-limit`, `data-orbitloot-title`
+attributes; each quest links to its claim page.
+
+Honest limits: going live needs the **operator's own** Telegram bot token
+(@BotFather) / Discord webhook or app — no token ships in this repo, and the
+Discord slash-command hosting (interactions endpoint + signature verification)
+is a tested handler stub, not a hosted bot. The API/bots need the Node server
+(the static GitHub Pages demo has no `/api`; the widget works there because it
+reads Horizon directly). Everything is testnet; prepare builds testnet XDR only.
+
+## MCP server (v0.7) — agents run quests
+
+Communities are increasingly run by AI agents, so OrbitLoot also speaks
+the **Model Context Protocol**: `npm run mcp` starts a zero-dependency
+MCP server over stdio (newline-delimited JSON-RPC 2.0, hand-rolled
+framing — no MCP SDK, no new packages; `initialize` / `ping` /
+`tools/list` / `tools/call`). Same rule as everywhere else: **agents
+prepare, sponsors sign** — no tool holds or asks for a secret key.
+
+| Tool | What it does |
+|---|---|
+| `orbitloot_list_quests {sponsor, filter?}` | sponsor's open quests, live from Horizon, with stats + claim links |
+| `orbitloot_get_quest {balanceId}` | one quest; `found:false` = claimed/gone (on-chain proof) |
+| `orbitloot_demo_quests {}` | the seeded live demo quests, no address needed |
+| `orbitloot_quest_board {filter?}` | curated multi-sponsor board, merged + stats (disclosed as curated) |
+| `orbitloot_prepare_quest {sponsor, winner, amount, asset?, expiryDays?}` | **unsigned** lock XDR + summary + links; sponsor signs in Freighter within 15 min |
+| `orbitloot_verify_attestation {attestation, expectedAttester?, …}` | signature/freshness/binding check, fail-closed (below) |
+
+```bash
+claude mcp add orbitloot -- node /absolute/path/to/orbitloot/mcp/server.mjs
+# generic MCP stdio config:
+# { "mcpServers": { "orbitloot": { "command": "node",
+#     "args": ["/absolute/path/to/orbitloot/mcp/server.mjs"] } } }
+```
+
+Full client config, example session and env vars: [mcp/README.md](mcp/README.md).
+Honest limits: stdio only (no hosted/HTTP MCP endpoint; the client spawns
+the process), prepare is not a lock until the sponsor signs+submits, the
+board is curated (no global Horizon list exists), and attestation
+verification is check-only and fail-closed — `valid:true` requires the
+attester key pinned (`expectedAttester` or `ORBITLOOT_ATTESTER`), and the
+one-time nonce is still consumed via the issuing server's
+`POST /api/verify` with `consume:true` before any lock.
 
 ## Escrow semantics (claimant predicates)
 
@@ -117,26 +224,40 @@ unchanged on mainnet with real XLM or a stablecoin asset; this demo is testnet-o
 ## Architecture
 
 ```
-public/index.html     games + quest/batch forms + Horizon panel + Quest Explorer (vanilla JS)
+public/index.html     games + quest/batch forms + Horizon panel + Quest Explorer + Quest Board (vanilla JS)
 src/quest.js          pure logic, unit-tested, THE shared implementation for browser,
                       server, proof scripts and tests: StrKey checksum validation,
                       quest/batch/asset validation, claimant predicates (claimantSpecs
                       + sdkClaimants), level configs, score caps, Horizon parsing,
                       sponsor quest list, Quest Explorer rows/stats/filters/pagination,
-                      deep links, attestation payload
+                      curated Quest Board registry/merge/stats, deep links,
+                      attestation payload
 src/attest.js         attestation service: sign / verify / one-time-nonce consume,
                       expiry + lock binding (throwaway testnet key)
-scripts/serve.mjs     static server + GET /api/health, POST /api/attest, POST /api/verify
+src/agent.js          agent/community pure logic: prepare-request validation, bot
+                      command parsing/formatting, Discord embeds/slash parsing, links
+src/prepare.js        unsigned lock XDR builder (sponsor signs; no keys held)
+src/horizon.js        shared Horizon read client for server + MCP (pagination,
+                      balance lookup, account sequence; read-only, no keys)
+mcp/server.mjs        zero-dependency MCP server over stdio (JSON-RPC framing)
+mcp/tools.mjs         MCP tools: list/get/demo/board/prepare/verify (shared logic)
+mcp/README.md         MCP client config (Claude Code / generic), tools, limits
+public/widget.js      embeddable live-quest widget (Horizon-direct, no server)
+bots/                 telegram.mjs (long-polling) + discord.mjs (webhook/slash)
+                      + handler.mjs shared command handler; token-free --dry-run
+scripts/serve.mjs     static server + agent API (GET /api, /api/health, /api/quests,
+                      /api/quest/<id>, POST /api/quest/prepare, /api/attest, /api/verify)
 scripts/proof-testnet.mjs   end-to-end proof: Friendbot -> lock -> claim on testnet
 scripts/proof-extended.mjs  issued-asset + batch + fresh-demo-quest proofs
 scripts/build-static.mjs    static-hostable bundle (dist-static/)
-test/                 32 tests (node:test, no framework dependency)
+test/                 59 tests (node:test, no framework dependency)
 docs/                 real screenshots/GIF, HOSTING.md, demo video
 ```
 
 One dependency (`@stellar/stellar-sdk`), used for transaction building and attestation
 signing; the browser loads the SDK bundle from `node_modules` only when wallet signing is
-actually requested.
+actually requested. The MCP server adds no dependency at all — its read tools run on
+plain Node ≥ 20 fetch, and prepare/verify lazily reuse the same SDK-backed modules.
 
 ## Anti-cheat, honestly
 
@@ -200,7 +321,20 @@ file server; 14 Dec v0.5: `npm test` 32/32 and the Quest Explorer rendered headl
 against live Horizon, showing the real demo quest): both games with levels,
 hardened attestation, quest + batch forms, XLM/test-USD assets, shareable claim links,
 sponsor quest list, live Horizon lookup, Quest Explorer, and the complete
-lock→claim escrow flow.
+lock→claim escrow flow. 14 Dec v0.6: `npm test` 44/44, `npm run bot:selftest`
+(Telegram 9/9 + Discord 8/8, token-free), and a live serve smoke — `/api/quests`
+listed the demo sponsor's 9 open quests (55 XLM) from Horizon and
+`POST /api/quest/prepare` returned an unsigned XDR that decodes to the exact
+escrow with zero signatures. 14 Dec v0.7: `npm test` 59/59 (incl. MCP protocol/
+tools against a stub Horizon + a spawned-stdio smoke, and Quest Board merge/
+stats), a live MCP smoke against the real demo sponsor (`initialize` +
+`tools/list` + `orbitloot_demo_quests` → 9 open quests, 55 XLM, all
+claimable-by-winner; `orbitloot_quest_board` aggregated the same 9;
+`orbitloot_prepare_quest` returned unsigned XDR, not submitted), a serve
+smoke (`/api/health` v0.7.0, `/api/quests` 9 open / 55 XLM), a static-bundle
+build + serve smoke, and the Quest Board rendered headless from the static
+bundle against live Horizon (9 quest cards, stats 1 sponsor / 9 open /
+55 XLM / 9 claimable; no horizontal overflow in the CDP scrollWidth check).
 
 Not yet / caveats:
 
@@ -222,6 +356,15 @@ Not yet / caveats:
   still-open quests; a claimed quest shows as “claimed / gone” when looked up by id.
 - Claiming an issued asset needs a trustline first (the proof script opens them; the UI
   says so). A brand-new winner also needs a funded Stellar account to claim at all.
+- Bots/API need an operator-run Node server and the operator's own
+  Telegram/Discord token to go live (none ships in the repo); Discord slash
+  hosting is a tested handler stub. See "Agent & community API" honest limits.
+- The MCP server is stdio-only and local (no hosted endpoint); the Quest
+  Board aggregates a disclosed curated registry because Horizon has no
+  global claimable-balance list — it does not list every quest on Stellar,
+  and today the registry contains only the demo sponsor. MCP attestation
+  verification does not consume the one-time nonce (the issuing server's
+  `/api/verify` consume step still gates the lock).
 - Testnet only in this demo; mainnet is not enabled here.
 
 ## Why claimable balances (judging notes)
@@ -234,14 +377,21 @@ Not yet / caveats:
   including one from a clean clone with fresh keys.
 - **Innovation:** escrow semantics (winner-before-expiry / sponsor-after-expiry) with no
   smart contract, no custodian, and no audit surface — a Stellar-native primitive most
-  entries won't use, applied to a use case (small quest prizes) it fits exactly.
+  entries won't use, applied to a use case (small quest prizes) it fits exactly; plus an
+  agent-native surface (v0.6–0.7): bots/AI agents prepare unsigned lock XDR over a JSON
+  API or a zero-dependency MCP server (`npm run mcp`, six tools) and sponsors sign, so
+  automation never needs custody of sponsor keys.
 - **Market fit:** named users with a real trust/manual-payment pain (community, game, and
   event organisers paying many small prizes); batch locking pays many winners in one
   transaction, the issued-asset path is proven with trustlines (mainnet = point it at a
-  real stablecoin issuer), and ~5s settlement / sub-cent fees make the unit economics work.
+  real stablecoin issuer), ~5s settlement / sub-cent fees make the unit economics work,
+  and the product meets organisers where they already are — Telegram/Discord bots, an
+  embeddable quest widget for community sites (operator token required to go live), an
+  MCP server for agent-run communities, and a public Quest Board/Explorer anyone can
+  browse without an account (curated registry, disclosed — Horizon has no global list).
 - **Code quality:** one dependency, zero build step, one pure-logic implementation shared
   by browser/server/proof-scripts/tests (no duplicated predicates), full StrKey checksum
-  validation, 32 unit tests incl. exploit regressions and Quest Explorer edge cases
+  validation, 59 unit tests incl. exploit regressions, Quest Explorer/Board edge cases and agent-API/bot/widget/MCP logic
   (run via `npm test`; a GitHub
   Actions workflow file exists in the project but is not yet on GitHub — the push
   token lacked the `workflow` scope, so CI is not claimed as live), honest limitations

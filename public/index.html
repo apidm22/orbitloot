@@ -30,7 +30,7 @@ pre{background:#0e1330;border:1px solid var(--line);border-radius:8px;padding:10
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
 .stat{background:#0e1330;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.stat b{display:block;font-size:22px;line-height:1.2}.stat span{color:var(--mut);font-size:13px}
+.stat b{display:block;font-size:22px;line-height:1.2;overflow-wrap:anywhere}.stat span{color:var(--mut);font-size:13px}
 .filters{display:flex;gap:8px;margin:10px 0;flex-wrap:wrap}.filters button{background:#232b52;padding:7px 14px;font-size:14px}
 .filters button.on{background:var(--acc)}
 .quest .meta{display:flex;gap:6px 14px;flex-wrap:wrap;margin-top:6px}
@@ -157,6 +157,25 @@ npm run proof</pre>
   <div id="explorerOut"><p class="mut">No sponsor loaded yet — try the demo quests.</p></div>
 </div>
 
+<div class="card" id="boardCard">
+  <h2>📋 Quest Board — curated sponsors, live quests</h2>
+  <p>Open quests aggregated across OrbitLoot's <b>curated sponsor registry</b>,
+  each sponsor queried live from Horizon and merged soonest-expiry first.
+  Horizon has no global claimable-balance list (sponsor/claimant filters
+  only), so this board is curated and says so — it is not a claim to list
+  every quest on Stellar. Any sponsor not in the registry is browsable in
+  the Quest Explorer above by pasting their address.</p>
+  <p class="row"><button id="boardBtn" class="ghost">↻ Refresh board</button>
+  <small id="boardRegistry"></small></p>
+  <div class="filters" role="group" aria-label="Filter board quests">
+    <button data-board-filter="all" class="on">All</button>
+    <button data-board-filter="claimable">🟢 Claimable now</button>
+    <button data-board-filter="expired">🟠 Expired</button>
+  </div>
+  <div id="boardStats"></div>
+  <div id="boardOut"><p class="mut">Loading the quest board from Horizon…</p></div>
+</div>
+
 <div class="card"><h2>How it works</h2><ol>
 <li>Player wins the quest in the browser; the server signs a win attestation.</li>
 <li>Sponsor creates a claimable balance: winner may claim before expiry;
@@ -169,7 +188,7 @@ import { levelConfig, validateQuest, validateBatch, questFromBalance, sponsorQue
   formatCountdown, isStellarAddress, sdkClaimants, sdkAsset, parseDeepLink,
   DEMO_BALANCE_ID, EXPLORER_PAGE_SIZE, EXPLORER_MAX_PAGES, horizonSponsorUrl,
   nextExplorerUrl, explorerRows, filterExplorerRows, explorerStats,
-  shortenAddress } from "/quest.js";
+  shortenAddress, curatedSponsors, mergeBoardRows, boardStats } from "/quest.js";
 const $ = id => document.getElementById(id);
 const HORIZON = "https://horizon-testnet.stellar.org";
 const EXPLORER = "https://stellar.expert/explorer/testnet";
@@ -632,7 +651,7 @@ async function claimBalance(btn) {
     }, 180000);
     const hash = await submitSignedTx(signed.signedTransaction);
     status.innerHTML = `✅ Claimed! Tx <a href="${EXPLORER}/tx/${hash}" target="_blank" rel="noopener"><code>${hash}</code></a>`;
-    setTimeout(() => { lookup(); if (explorerSponsor) loadExplorer(explorerSponsor); }, 1500);
+    setTimeout(() => { lookup(); if (explorerSponsor) loadExplorer(explorerSponsor); loadBoard(); }, 1500);
   } catch (e) { status.textContent = `⚠️ ${e.message}`; btn.disabled = false; }
 }
 
@@ -658,7 +677,7 @@ async function fetchSponsorRecords(sponsor) {
   return { records, truncated: Boolean(url) };
 }
 
-function explorerCard(q) {
+function explorerCard(q, { showSponsor = false } = {}) {
   const [cls] = BADGES[q.state] || BADGES.unknown;
   const canClaim = connectedAddr &&
     ((q.state === "claimable-by-winner" && connectedAddr === q.winner) ||
@@ -666,11 +685,16 @@ function explorerCard(q) {
   const winner = q.winner
     ? `<a href="${EXPLORER}/account/${q.winner}" target="_blank" rel="noopener" title="${esc(q.winner)}"><code>${esc(q.winnerShort)}</code></a>`
     : "—";
+  const sponsorAddr = q.boardSponsor || q.sponsor;
+  const sponsor = showSponsor && sponsorAddr
+    ? `<small>Sponsor ${esc(q.sponsorLabel || shortenAddress(sponsorAddr))} ` +
+      `<a href="?sponsor=${esc(sponsorAddr)}" title="${esc(sponsorAddr)}"><code>${esc(shortenAddress(sponsorAddr))}</code></a></small>`
+    : "";
   return `<div class="quest">
     <span class="badge ${cls}">${esc(q.statusLabel)}</span>
     <b>${esc(q.amount)} ${esc(q.assetLabel)}</b>
     <span class="mut" ${q.expiresAtUnix ? `title="Expiry ${new Date(q.expiresAtUnix * 1000).toLocaleString()}"` : ""}>· ${esc(q.expiryLabel)}</span>
-    <div class="meta"><small>Winner ${winner}</small>
+    <div class="meta">${sponsor}<small>Winner ${winner}</small>
     <small>Balance <a href="${EXPLORER}/claimable-balance/${q.id}" target="_blank" rel="noopener" title="${esc(q.id)}"><code>${esc(q.idShort)}</code></a></small>
     <small><a href="?balance=${esc(q.id)}">Share / claim link</a></small></div>
     ${canClaim ? `<p><button data-claim="${esc(q.id)}">Claim with Freighter</button> <span data-claim-status></span></p>` : ""}
@@ -757,7 +781,92 @@ $("explorerDemoBtn").onclick = async () => {
   }
 };
 
+// ------------------------------------------------------------ Quest Board
+// Curated multi-sponsor aggregation (registry + merge/stats logic in
+// quest.js, unit-tested). Horizon has no global claimable-balance
+// list, so the board queries each curated sponsor live and merges —
+// disclosed as curated in the card copy, never presented as global.
+let boardAll = [], boardFilter = "all", boardMeta = { sponsors: 0, errors: [], truncated: false };
+
+function renderBoard() {
+  const nowUnix = Math.floor(Date.now() / 1000);
+  const stats = boardStats(boardAll, nowUnix, boardMeta.sponsors);
+  const locked = stats.totalLocked.length
+    ? stats.totalLocked.map(t => `${esc(t.amount)} ${esc(t.label)}`).join(" + ")
+    : "0";
+  $("boardStats").innerHTML = `<div class="stats">
+    <div class="stat"><b>${stats.sponsors}</b><span>curated sponsor${stats.sponsors === 1 ? "" : "s"}</span></div>
+    <div class="stat"><b>${stats.open}</b><span>open quests</span></div>
+    <div class="stat"><b>${locked}</b><span>total locked</span></div>
+    <div class="stat"><b>${stats.claimableNow}</b><span>claimable now</span></div>
+    <div class="stat"><b>${stats.expiringWithin7d}</b><span>expiring within 7 days</span></div>
+  </div>`;
+  const rows = filterExplorerRows(boardAll, boardFilter);
+  const warnings = boardMeta.errors.map(e =>
+    `<p>⚠️ Could not load ${esc(e.label)} (<code>${esc(shortenAddress(e.sponsor))}</code>): ${esc(e.error)} — showing the rest of the board.</p>`).join("");
+  const empty = boardAll.length === 0
+    ? "<p>No open quests on the board right now — nothing locked by the curated sponsors, or every prize was already claimed/reclaimed.</p>"
+    : boardFilter === "claimable"
+      ? "<p>No board quests claimable right now — try the Expired filter.</p>"
+      : "<p>No expired board quests — everything here is still claimable by its winner.</p>";
+  $("boardOut").innerHTML = warnings +
+    (boardMeta.truncated ? `<p class="mut">Showing the first ${boardAll.length} quests (per-sponsor page cap).</p>` : "") +
+    (rows.length ? rows.map(q => explorerCard(q, { showSponsor: true })).join("") : empty);
+  $("boardOut").querySelectorAll("[data-claim]").forEach(btn => btn.onclick = () => claimBalance(btn));
+}
+
+async function loadBoard() {
+  const out = $("boardOut");
+  let registry;
+  try {
+    registry = curatedSponsors();
+  } catch (e) {
+    $("boardStats").innerHTML = "";
+    out.innerHTML = `<p>⚠️ Quest Board registry is misconfigured (${esc(e.message)}).</p>`;
+    return;
+  }
+  $("boardRegistry").innerHTML = "Curated registry: " + registry.map(entry =>
+    `<a href="?sponsor=${esc(entry.address)}" title="${esc(entry.address)}${entry.note ? " — " + esc(entry.note) : ""}">${esc(entry.label)}</a> ` +
+    `(<code>${esc(shortenAddress(entry.address))}</code>)`).join(" · ");
+  if (!boardAll.length) out.innerHTML = "<p class='mut'>Querying Horizon testnet for each curated sponsor…</p>";
+  const nowUnix = Math.floor(Date.now() / 1000);
+  // Per-sponsor failure isolation: one failed lookup warns, the rest render.
+  const settled = await Promise.allSettled(registry.map(async entry => {
+    const { records, truncated } = await fetchSponsorRecords(entry.address);
+    return { sponsor: entry.address, label: entry.label,
+      rows: explorerRows(records, nowUnix), truncated };
+  }));
+  const groups = [], errors = [];
+  settled.forEach((outcome, i) => {
+    if (outcome.status === "fulfilled") groups.push(outcome.value);
+    else errors.push({ sponsor: registry[i].address, label: registry[i].label,
+      error: outcome.reason?.message || String(outcome.reason) });
+  });
+  if (groups.length === 0) {
+    boardAll = [];
+    $("boardStats").innerHTML = "";
+    out.innerHTML = `<p>⚠️ Could not reach Horizon testnet (${esc(errors[0]?.error || "unknown error")}). ` +
+      `The quests are still on-chain — check your connection and refresh the board.</p>`;
+    return;
+  }
+  boardAll = mergeBoardRows(groups);
+  boardMeta = { sponsors: registry.length, errors,
+    truncated: groups.some(g => g.truncated) };
+  renderBoard();
+}
+$("boardBtn").onclick = loadBoard;
+document.querySelectorAll("[data-board-filter]").forEach(btn => {
+  btn.onclick = () => {
+    boardFilter = btn.dataset.boardFilter;
+    document.querySelectorAll("[data-board-filter]")
+      .forEach(b => b.classList.toggle("on", b === btn));
+    renderBoard();
+  };
+});
+
+
 switchGame("star-catch");
+loadBoard();
 // Shareable links: ?balance=<id> loads that quest, ?sponsor=<G…> the sponsor list.
 const deep = parseDeepLink(location.search);
 if (deep.balanceId) { $("lookupAddr").value = deep.balanceId; lookup(); }
