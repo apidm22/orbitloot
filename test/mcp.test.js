@@ -88,7 +88,7 @@ test("protocol: initialize negotiation, ping, notifications, errors", async () =
   assert.equal(init.id, 1);
   assert.equal(init.result.protocolVersion, "2025-03-26"); // echo supported
   assert.equal(init.result.serverInfo.name, "orbitloot");
-  assert.equal(init.result.serverInfo.version, "0.8.0");
+  assert.equal(init.result.serverInfo.version, "0.9.0");
   assert.deepEqual(init.result.capabilities, { tools: { listChanged: false } });
   const future = await handle({ jsonrpc: "2.0", id: "x", method: "initialize",
     params: { protocolVersion: "2999-01-01" } });

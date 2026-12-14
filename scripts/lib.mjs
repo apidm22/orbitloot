@@ -41,6 +41,12 @@ export async function submit(kp, ops, memo) {
   for (const op of ops) builder = builder.addOperation(op);
   const tx = builder.setTimeout(120).build();
   tx.sign(kp);
+  return submitSigned(tx, memo);
+}
+
+/** Submit an already-built, already-signed transaction (e.g. an
+ *  unsigned XDR from src/prepare.js signed by its required signers). */
+export async function submitSigned(tx, memo) {
   const resp = await fetch(`${HORIZON}/transactions`, {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ tx: tx.toXDR() }),

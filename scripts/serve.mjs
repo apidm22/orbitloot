@@ -11,6 +11,10 @@
 //                                        expiresAtUnix?|expiresInMinutes?,baseUrl?}
 //                                       -> UNSIGNED lock XDR + summary + links.
 //                                       Sponsor signs in Freighter; no keys here.
+//   POST /api/onboard/prepare           {sponsor,winner,asset?,startingBalanceXlm?}
+//                                       -> UNSIGNED winner-onboarding XDR
+//                                       (create_account + sponsored trustline);
+//                                       sponsor signs, winner co-signs if issued.
 //   POST /api/attest  {game,level,score,winner,bind?} -> signed attestation
 //                     (plausible scores only; score=99 is refused)
 //   POST /api/verify  {payload,signature,attester,consume?,expectedWinner?,
@@ -51,15 +55,17 @@ try {
   console.log("Attestation disabled (run `npm install` to enable). Game still works.");
 }
 let prepareQuest = null;
+let prepareOnboarding = null;
 try {
-  ({ prepareQuest } = await import("../src/prepare.js"));
+  ({ prepareQuest, prepareOnboarding } = await import("../src/prepare.js"));
 } catch {
   console.log("Quest prepare disabled (run `npm install` to enable). Reads still work.");
 }
 
 const ENDPOINTS = [
   "GET /api/health", "GET /api/quests?sponsor=G…", "GET /api/quest/<balanceId>",
-  "POST /api/quest/prepare", "POST /api/attest", "POST /api/verify", "GET /widget.js",
+  "POST /api/quest/prepare", "POST /api/onboard/prepare",
+  "POST /api/attest", "POST /api/verify", "GET /widget.js",
 ];
 
 function json(res, code, obj) {
@@ -185,6 +191,25 @@ createServer(async (req, res) => {
       try {
         const prepared = await prepareQuest(body, {
           loadSequence: (sponsor) => loadAccountSequence(sponsor, { horizon: HORIZON }),
+        });
+        return json(res, 200, prepared);
+      } catch (e) {
+        const code = /Horizon HTTP/.test(e.message) ? 502 : 400;
+        return json(res, code, { error: e.message });
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/api/onboard/prepare") {
+      if (!prepareOnboarding) return json(res, 503, { error: "prepare unavailable — run npm install" });
+      const body = await readJson(req);
+      try {
+        const prepared = await prepareOnboarding(body, {
+          loadSequence: (sponsor) => loadAccountSequence(sponsor, { horizon: HORIZON }),
+          winnerAccountExists: async (winner) => {
+            const r = await fetch(`${HORIZON}/accounts/${winner}`);
+            if (r.status === 404) return false;
+            if (!r.ok) throw new Error(`Horizon HTTP ${r.status} checking winner account`);
+            return true;
+          },
         });
         return json(res, 200, prepared);
       } catch (e) {

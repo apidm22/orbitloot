@@ -14,9 +14,22 @@ hash. Testnet demo — no real funds.
 Horizon lookup + wallet signing; attestation needs the Node server — see below) ·
 **Repo:** https://github.com/apidm22/orbitloot
 
+## ⏱ Judges: the 60-second path
+
+1. **Live demo** (link above) — the 📋 **Quest Board auto-loads 9 real open quests
+   (55 XLM)** from Horizon testnet, no account needed. Click any *Share / claim link*
+   to see a quest's live state; play Star Catch / Memory Match at the top.
+2. **Agent surfaces** — `npm run serve` then `curl -s localhost:4173/api` (JSON API:
+   quests, unsigned lock prepare, winner-onboarding prepare), or `npm run mcp`
+   (zero-dependency MCP server, 6 tools — [mcp/README.md](mcp/README.md)).
+3. **Proofs you can re-run** — `npm test` (66 tests), `npm run proof` (lock→claim),
+   `npm run proof:onboard` (brand-new winner with no account, onboarded by the
+   sponsor, claims 5 XLM + 25 test USD — hashes below), and the MPP agent-payment
+   example in `examples/agent-mpp/`.
+
 ![Star Catch gameplay](docs/star-catch.gif)
 
-**Demo video:** [docs/demo.mp4](docs/demo.mp4) (90s, real captures; shot list in [docs/VIDEO.md](docs/VIDEO.md)).
+**Demo video:** [docs/demo.mp4](docs/demo.mp4) (102s, real captures incl. Quest Board + agent surfaces; shot list in [docs/VIDEO.md](docs/VIDEO.md)).
 
 | Star Catch | Memory Match |
 |---|---|
@@ -24,7 +37,17 @@ Horizon lookup + wallet signing; attestation needs the Node server — see below
 
 ![Quest form and live Horizon state: a real claimable-by-winner balance on testnet](docs/quest-escrow.png)
 
-*All screenshots are the real running demo (headless Chromium, 13 Dec 2026) — the Horizon
+![Quest Board: 9 live open quests, 55 XLM, auto-loaded from Horizon](docs/quest-board.png)
+
+*Quest Board on the live demo (headless Chromium, 14 Dec 2026): 9 open quests,
+55 XLM total locked, 9 claimable now — read live from Horizon, not mock data.*
+
+![Agent API + MCP: real /api/health and MCP tools/list output](docs/agent-surfaces.png)
+
+*Agent surfaces (real output, 14 Dec 2026): the JSON API endpoint index and the
+MCP server's 6 tools. Agents prepare unsigned XDR; sponsors sign.*
+
+*All screenshots are the real running demo (headless Chromium, 13–14 Dec 2026) — the Horizon
 panel above is showing an actual unclaimed testnet quest, not a mock.*
 
 ## How to run
@@ -33,13 +56,14 @@ Requires Node ≥ 20. No environment variables or secrets are needed.
 
 ```bash
 npm install
-npm test            # 61 unit tests: validation, predicates, Horizon parsing, attestation, Quest Explorer/Board, agent API/bots/widget, MCP, MPP-example pins
+npm test            # 66 unit tests: validation, predicates, Horizon parsing, attestation, Quest Explorer/Board, agent API/bots/widget, MCP, MPP-example pins, winner onboarding
 npm run bot:selftest # Telegram + Discord adapters, token-free selftest (stub API)
 npm run serve       # game + API at http://localhost:4173
 npm run mcp         # MCP server on stdio for AI agents (see mcp/README.md)
 npm run proof       # full testnet flow: Friendbot fund -> lock reward -> winner claims
 npm run proof:asset # issued-asset (test USD) lock -> claim, with trustlines
 npm run proof:batch # batch: lock prizes for 2 winners in ONE transaction
+npm run proof:onboard # brand-new winner (no account) onboarded by sponsor, then claims
 npm run build:static # static-hostable bundle in dist-static/ (see docs/HOSTING.md)
 ```
 
@@ -124,6 +148,7 @@ spend the sponsor's funds.
 | `GET /api/quests?sponsor=G…[&filter=all\|claimable\|expired]` | sponsor's open quests, live from Horizon (same Explorer logic as the UI), with stats + claim links |
 | `GET /api/quest/<balanceId>` | one quest; 404 = claimed/gone |
 | `POST /api/quest/prepare` | validate `{sponsor, winner, amount, asset?, expiryDays?\|expiresAtUnix?\|expiresInMinutes?}` → **unsigned** lock-transaction XDR + human summary + sponsor-board link. Sponsor signs in Freighter/Stellar Lab within 15 min |
+| `POST /api/onboard/prepare` | validate `{sponsor, winner, asset?, startingBalanceXlm?}` → **unsigned** winner-onboarding XDR (create account + sponsored trustline, v0.9 below); refuses if the winner account already exists. Sponsor signs; winner co-signs for issued assets |
 | `POST /api/attest`, `POST /api/verify` | win attestation (see anti-cheat section) |
 
 ```bash
@@ -231,6 +256,48 @@ and the example carries its own ~80-package install. Testnet-only by
 construction; a mainnet stablecoin fee is a currency-config change that is
 not implemented or claimed. x402 is not implemented.
 
+## Winner onboarding (v0.9) — brand-new winners can claim
+
+The classic claim friction: a winner who has never used Stellar has **no account**,
+so they cannot claim anything (and an issued-asset prize also needs a trustline).
+OrbitLoot's sponsor fixes that in **one transaction** — the prize can even be locked
+before the winner's account exists (claimable-balance claimants need no account):
+
+1. `create_account` — sponsor creates the winner's account with **1.01 XLM**
+   (1.0 XLM = the 2-base-reserve account minimum, + 0.01 fee buffer);
+2. `begin_sponsoring_future_reserves` → `change_trust` (source: winner) →
+   `end_sponsoring_future_reserves` — the issued-asset trustline's 0.5 XLM reserve
+   is **held by the sponsor** (sponsored reserve), so the winner's minimum balance
+   does not rise and they need no XLM of their own.
+
+**Proven end-to-end on testnet, 14 Dec 2026** (`npm run proof:onboard`, fresh
+keypair each run; winner account verified absent from Horizon — HTTP 404 — before
+onboarding, winner `GAR5CYJF…DBME`):
+
+| Step | Tx |
+|---|---|
+| Lock 5 XLM + 25 test USD to the not-yet-existing winner (1 tx, 2 ops) | [`5963715e…`](https://stellar.expert/explorer/testnet/tx/5963715eabe52b7edda58954fe811a69360c4452fc0a37d3ab20dbf5343fb78c) |
+| Sponsor onboards winner: create_account 1.01 XLM + sponsored USD trustline (4 ops) | [`2676c5e5…`](https://stellar.expert/explorer/testnet/tx/2676c5e55f22eca9c7af1f5215ffc29c8393b5f14910e614a83f259b0f3560bb) |
+| Winner claims both prizes themselves (1 tx, 2 ops) | [`9e3bc7dd…`](https://stellar.expert/explorer/testnet/tx/9e3bc7ddd25afdaaae3f79dfbb6ae328b3439ce54178055c903059b82ea0988d) |
+
+After onboarding Horizon showed the winner at 1.01 XLM with a USD trustline
+(balance 0), 1 subentry, `num_sponsored: 1`; after claiming, 6.00998 XLM +
+25 test USD (demo asset, no value). The onboarding transaction is built by the
+same code the API serves: `POST /api/onboard/prepare` returns it **unsigned**
+(agents/bots prepare, humans sign), and refuses with a clear error if the winner
+account already exists. Pure plan/reserve logic is in `src/onboard.js`, unit-tested.
+
+Honest limits: onboarding is **not free for the sponsor** — outlay is 1.51 XLM per
+brand-new issued-asset winner (1.01 starting balance, which becomes the winner's,
+plus the 0.5 sponsored reserve locked while the trustline exists; 1.01 XLM for a
+native-only prize). On mainnet that is a real per-winner subsidy the organiser
+chooses to pay. The winner must hold their own keypair and **co-sign** the
+onboarding transaction when a trustline is sponsored (accepting a sponsored
+reserve is the winner's act; native-only onboarding is sponsor-only). The
+`create_account` path is for accounts that do not exist yet — an existing account
+claims directly and only needs its own trustline. The web UI does not yet drive
+this flow (API prepare + proof script; Freighter co-signing not UI-integrated).
+
 ## Escrow semantics (claimant predicates)
 
 One `createClaimableBalance` operation creates the whole escrow — two claimants on the
@@ -263,7 +330,8 @@ src/attest.js         attestation service: sign / verify / one-time-nonce consum
                       expiry + lock binding (throwaway testnet key)
 src/agent.js          agent/community pure logic: prepare-request validation, bot
                       command parsing/formatting, Discord embeds/slash parsing, links
-src/prepare.js        unsigned lock XDR builder (sponsor signs; no keys held)
+src/onboard.js        winner-onboarding pure logic: reserve maths, plan, validation
+src/prepare.js        unsigned lock + onboarding XDR builders (humans sign; no keys held)
 src/horizon.js        shared Horizon read client for server + MCP (pagination,
                       balance lookup, account sequence; read-only, no keys)
 mcp/server.mjs        zero-dependency MCP server over stdio (JSON-RPC framing)
@@ -273,13 +341,15 @@ public/widget.js      embeddable live-quest widget (Horizon-direct, no server)
 bots/                 telegram.mjs (long-polling) + discord.mjs (webhook/slash)
                       + handler.mjs shared command handler; token-free --dry-run
 scripts/serve.mjs     static server + agent API (GET /api, /api/health, /api/quests,
-                      /api/quest/<id>, POST /api/quest/prepare, /api/attest, /api/verify)
+                      /api/quest/<id>, POST /api/quest/prepare, /api/onboard/prepare,
+                      /api/attest, /api/verify)
 scripts/proof-testnet.mjs   end-to-end proof: Friendbot -> lock -> claim on testnet
 scripts/proof-extended.mjs  issued-asset + batch + fresh-demo-quest proofs
+scripts/proof-onboard.mjs   brand-new winner onboarding + claim proof (v0.9)
 scripts/build-static.mjs    static-hostable bundle (dist-static/)
 examples/agent-mpp/   isolated MPP charge example (own package.json, SDK 15.1 pin;
                       agent pays 0.01 testnet XLM fee -> unsigned quest XDR)
-test/                 61 tests (node:test, no framework dependency)
+test/                 66 tests (node:test, no framework dependency)
 docs/                 real screenshots/GIF, HOSTING.md, demo video
 ```
 
@@ -367,7 +437,14 @@ bundle against live Horizon (9 quest cards, stats 1 sponsor / 9 open /
 14 Dec v0.8: `npm test` 61/61; the isolated MPP example paid a real
 0.01 testnet XLM charge end-to-end (402 -> SAC transfer -> receipt ->
 unsigned quest XDR; tx `f36e0502…d4cd0` above) with its offline selftest
-green, main app still on SDK 17.5.
+green, main app still on SDK 17.5. 14 Dec v0.9: `npm test` 66/66;
+sponsor-funded winner onboarding proven live (lock to a non-existent
+winner account → create_account + sponsored trustline → winner claims
+5 XLM + 25 test USD; txs `5963715e…` / `2676c5e5…` / `9e3bc7dd…` above),
+`POST /api/onboard/prepare` smoke-tested (fresh winner → unsigned XDR,
+existing winner → HTTP 400), Quest Board + agent-surfaces screenshots
+refreshed from the live demo / real API+MCP output, demo video extended
+to 102s with those captures.
 
 Not yet / caveats:
 
@@ -387,8 +464,11 @@ Not yet / caveats:
   Quest Explorer and claim links read it live), which is the point — but there is no
   off-chain history once a balance is claimed. The Explorer therefore lists only
   still-open quests; a claimed quest shows as “claimed / gone” when looked up by id.
-- Claiming an issued asset needs a trustline first (the proof script opens them; the UI
-  says so). A brand-new winner also needs a funded Stellar account to claim at all.
+- Claiming an issued asset needs a trustline first. For a brand-new winner the
+  sponsor can now create the account + sponsored trustline in one transaction
+  (v0.9, proven above, API-preparable) — but the web UI does not drive that flow
+  yet, the winner must co-sign for issued assets, and the sponsor pays the
+  1.01–1.51 XLM onboarding outlay per new winner.
 - Bots/API need an operator-run Node server and the operator's own
   Telegram/Discord token to go live (none ships in the repo); Discord slash
   hosting is a tested handler stub. See "Agent & community API" honest limits.
@@ -426,11 +506,13 @@ Not yet / caveats:
   and the product meets organisers where they already are — Telegram/Discord bots, an
   embeddable quest widget for community sites (operator token required to go live), an
   MCP server for agent-run communities, a per-call MPP platform fee as the first stated
-  revenue model (proven on testnet, no users/revenue yet), and a public Quest Board/Explorer anyone can
+  revenue model (proven on testnet, no users/revenue yet), sponsor-funded onboarding
+  so a winner with no Stellar account at all can claim (v0.9, sponsored trustline,
+  proven by tx hash), and a public Quest Board/Explorer anyone can
   browse without an account (curated registry, disclosed — Horizon has no global list).
 - **Code quality:** one dependency, zero build step, one pure-logic implementation shared
   by browser/server/proof-scripts/tests (no duplicated predicates), full StrKey checksum
-  validation, 61 unit tests incl. exploit regressions, Quest Explorer/Board edge cases and agent-API/bot/widget/MCP/MPP-pin logic
+  validation, 66 unit tests incl. exploit regressions, Quest Explorer/Board edge cases and agent-API/bot/widget/MCP/MPP-pin/onboarding logic
   (run via `npm test`; a GitHub
   Actions workflow file exists in the project but is not yet on GitHub — the push
   token lacked the `workflow` scope, so CI is not claimed as live), honest limitations
